@@ -334,6 +334,50 @@ export async function postWebhookJson(
     );
   }
 
+  // DingTalk / WeCom / Feishu return HTTP 200 even on business errors (e.g. wrong format, IP whitelist, keyword mismatch)
+  let rawText = '';
+  try {
+    rawText = (await response.text()).trim();
+  } catch {
+    rawText = '';
+  }
+
+  if (rawText.startsWith('{')) {
+    try {
+      const json = JSON.parse(rawText) as Record<string, unknown>;
+      if (typeof json.errcode === 'number' && json.errcode !== 0) {
+        const errmsg = typeof json.errmsg === 'string' ? json.errmsg : '未知错误';
+        throw new AppError(
+          502,
+          'WEBHOOK_PROVIDER_ERROR',
+          `机器人拒收消息（errcode=${json.errcode}）：${errmsg}`,
+          { statusCode: response.status, errcode: json.errcode, errmsg }
+        );
+      }
+      if (typeof json.StatusCode === 'number' && json.StatusCode !== 0) {
+        const msg = typeof json.StatusMessage === 'string' ? json.StatusMessage : '未知错误';
+        throw new AppError(
+          502,
+          'WEBHOOK_PROVIDER_ERROR',
+          `飞书机器人拒收消息（StatusCode=${json.StatusCode}）：${msg}`,
+          { statusCode: response.status, providerCode: json.StatusCode, providerMessage: msg }
+        );
+      }
+      if (typeof json.code === 'number' && json.code !== 0) {
+        const msg = typeof json.msg === 'string' ? json.msg : '未知错误';
+        throw new AppError(
+          502,
+          'WEBHOOK_PROVIDER_ERROR',
+          `机器人拒收消息（code=${json.code}）：${msg}`,
+          { statusCode: response.status, providerCode: json.code, providerMessage: msg }
+        );
+      }
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      // Ignore non-JSON response bodies for custom webhooks
+    }
+  }
+
   return { statusCode: response.status };
 }
 

@@ -334,6 +334,11 @@ describe('Hongniang V1.1 End-to-End Integration', () => {
           res.end(JSON.stringify({ errcode: 500 }));
           return;
         }
+        if (req.url === '/dingtalk-reject') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ errcode: 310000, errmsg: 'ip not in whitelist' }));
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ errcode: 0, errmsg: 'ok' }));
       });
@@ -845,6 +850,20 @@ describe('Hongniang V1.1 End-to-End Integration', () => {
     expect(testRes.json().statusCode).toBe(200);
     expect(receivedWebhooks).toHaveLength(1);
     expect(receivedWebhooks[0].body.event).toBe('webhook.test');
+
+    // 4b. DingTalk/WeCom HTTP 200 with non-zero errcode MUST surface as 502 WEBHOOK_PROVIDER_ERROR
+    const rejectRes = await created.app.inject({
+      method: 'POST',
+      url: '/api/admin/settings/test-webhook',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        webhookType: 'dingtalk',
+        webhookUrl: `http://127.0.0.1:${webhookPort}/dingtalk-reject`,
+      },
+    });
+    expect(rejectRes.statusCode).toBe(502);
+    expect(rejectRes.json().code).toBe('WEBHOOK_PROVIDER_ERROR');
+    expect(rejectRes.json().error).toContain('310000');
 
     // 5. Public submission triggers async non-blocking webhook delivery (masked phone only!)
     receivedWebhooks.length = 0;

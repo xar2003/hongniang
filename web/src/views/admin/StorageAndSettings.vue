@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, watch, onMounted } from 'vue';
 import { RouterLink } from 'vue-router';
 import {
   HardDrive,
@@ -298,6 +298,28 @@ const settingsForm = ref<SystemSettings>({
 
 const currentWebhookPlaceholder = computed(
   () => WEBHOOK_URL_PLACEHOLDERS[settingsForm.value.webhookType] || WEBHOOK_URL_PLACEHOLDERS.custom
+);
+
+// Auto-detect robot platform when pasting DingTalk / WeCom / Feishu webhook URL
+watch(
+  () => settingsForm.value.webhookUrl,
+  (raw) => {
+    const u = (raw || '').trim().toLowerCase();
+    if (!u) return;
+    if (u.includes('oapi.dingtalk.com') && settingsForm.value.webhookType !== 'dingtalk') {
+      settingsForm.value.webhookType = 'dingtalk';
+      showToast('已根据地址自动切换为「钉钉群机器人」');
+    } else if (u.includes('qyapi.weixin.qq.com') && settingsForm.value.webhookType !== 'wecom') {
+      settingsForm.value.webhookType = 'wecom';
+      showToast('已根据地址自动切换为「企业微信群机器人」');
+    } else if (
+      (u.includes('open.feishu.cn') || u.includes('open.larksuite.com')) &&
+      settingsForm.value.webhookType !== 'feishu'
+    ) {
+      settingsForm.value.webhookType = 'feishu';
+      showToast('已根据地址自动切换为「飞书群机器人」');
+    }
+  }
 );
 
 async function loadSettings() {
