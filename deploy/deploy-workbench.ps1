@@ -47,5 +47,6 @@ try {
 
   Write-Host "`n部署完成！线上地址：https://$Domain" -ForegroundColor Green
 } finally {
+  & $Wb session close --all 2>$null | Out-Null
   Remove-Item -Path $TmpDir -Recurse -Force -ErrorAction SilentlyContinue
 }

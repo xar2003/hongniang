@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, reactive, computed, watch, onMounted } from 'vue';
 import { useRoute } from 'vue-router';
+import IcpFooter from '@/components/IcpFooter.vue';
 import {
   Heart,
   ShieldCheck,
@@ -1231,8 +1232,9 @@ onMounted(() => {
           </button>
         </section>
 
-        <footer class="text-center text-[11px] text-slate-400 pt-2 pb-4">
-          {{ formMeta.orgName }} · 专业婚恋信息加密登记服务
+        <footer class="text-center text-[11px] text-slate-400 pt-2 pb-4 space-y-1">
+          <div>{{ formMeta.orgName }} · 专业婚恋信息加密登记服务</div>
+          <IcpFooter compact />
         </footer>
       </form>
     </div>

@@ -16,6 +16,7 @@ import {
 import type { CaptchaResponse } from '@/types';
 import { apiGet, ApiError } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
+import IcpFooter from '@/components/IcpFooter.vue';
 
 const router = useRouter();
 const route = useRoute();
@@ -259,6 +260,7 @@ onMounted(() => {
           <p class="text-xs text-slate-500 leading-relaxed bg-[#faf8f7] rounded-xl px-3.5 py-3 border border-slate-100">
             本系统不开放公开注册且无短信验证；红娘账号由总管理员统一开通，忘记密码请联系总管理员后台一键重置。
           </p>
+          <IcpFooter compact class="mt-3" />
         </div>
       </div>
     </div>
