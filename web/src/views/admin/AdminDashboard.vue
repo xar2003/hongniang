@@ -14,6 +14,7 @@ import {
   RefreshCw,
   ArrowRight,
   Calendar,
+  CalendarClock,
   ExternalLink,
   AlertCircle,
   Fingerprint,
@@ -150,6 +151,7 @@ async function handleExportCommissions() {
 const summary = computed(() => dashboard.value?.summary ?? null);
 const storage = computed(() => dashboard.value?.storage ?? authStore.adminStorage);
 const stats = computed<MatchmakerStat[]>(() => dashboard.value?.matchmakerStats ?? []);
+const dueFollowUpCount = computed(() => summary.value?.dueFollowUpCount ?? 0);
 
 const verifiedRate = computed(() => {
   if (!summary.value || summary.value.periodSubmissions <= 0) return '0%';
@@ -367,6 +369,80 @@ onMounted(() => {
         重试
       </button>
     </div>
+
+    <!-- Due Follow-up Attention Pill / Card -->
+    <RouterLink
+      v-if="summary"
+      :to="{ path: '/admin/submissions', query: { followUpDue: 'true' } }"
+      class="group rounded-2xl border px-4 sm:px-5 py-3.5 shadow-2xs transition flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      :class="
+        dueFollowUpCount > 0
+          ? 'bg-linear-to-r from-amber-50 via-amber-50/85 to-orange-50/75 border-amber-300/90 hover:border-amber-400 hover:shadow-xs'
+          : 'bg-emerald-50/65 border-emerald-200/85 hover:border-emerald-300'
+      "
+    >
+      <div class="flex items-center gap-3 min-w-0">
+        <div
+          class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+          :class="
+            dueFollowUpCount > 0
+              ? 'bg-amber-500 text-white shadow-xs'
+              : 'bg-emerald-100 text-emerald-700'
+          "
+        >
+          <CalendarClock v-if="dueFollowUpCount > 0" class="w-4.5 h-4.5" />
+          <CheckCircle2 v-else class="w-4.5 h-4.5" />
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-2 flex-wrap">
+            <span
+              class="text-sm font-bold"
+              :class="dueFollowUpCount > 0 ? 'text-amber-950' : 'text-emerald-950'"
+            >
+              今日/逾期需跟进：
+              <span
+                class="text-base tabular-nums"
+                :class="dueFollowUpCount > 0 ? 'text-amber-700' : 'text-emerald-700'"
+              >
+                {{ dueFollowUpCount }} 人
+              </span>
+            </span>
+            <span
+              class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold ring-1 ring-inset"
+              :class="
+                dueFollowUpCount > 0
+                  ? 'bg-amber-100/90 text-amber-800 ring-amber-600/25'
+                  : 'bg-emerald-100/80 text-emerald-700 ring-emerald-600/20'
+              "
+            >
+              {{ dueFollowUpCount > 0 ? '需尽快跟进' : '全部跟进正常' }}
+            </span>
+          </div>
+          <p
+            class="text-xs mt-0.5"
+            :class="dueFollowUpCount > 0 ? 'text-amber-900/75' : 'text-emerald-800/75'"
+          >
+            {{
+              dueFollowUpCount > 0
+                ? '全公司存在今日到期或已逾期未结的客户跟进计划，点击直达筛选列表（按最逾期优先）'
+                : '全公司今日暂无到期或逾期未处理的跟进计划，点击仍可查看跟进筛选视图'
+            }}
+          </p>
+        </div>
+      </div>
+
+      <span
+        class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition shrink-0 self-start sm:self-auto"
+        :class="
+          dueFollowUpCount > 0
+            ? 'bg-amber-600 group-hover:bg-amber-700 text-white shadow-xs'
+            : 'bg-white/90 group-hover:bg-emerald-100/80 text-emerald-700 border border-emerald-200'
+        "
+      >
+        立即查看
+        <ArrowRight class="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+      </span>
+    </RouterLink>
 
     <!-- KPI Summary Cards (6 Cards) -->
     <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3.5 sm:gap-4">

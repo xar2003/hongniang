@@ -22,6 +22,9 @@ export function seedDefaultSettings(db: DatabaseSync, config: AppConfig): void {
     ['webhook_url', ''],
     ['webhook_notify_collision', '1'],
     ['daily_reveal_limit', '30'],
+    ['daily_digest_enabled', '0'],
+    ['daily_digest_hour', '9'],
+    ['daily_digest_last_sent_date', ''],
   ];
 
   const stmt = db.prepare(
@@ -58,6 +61,9 @@ export function getSystemSettings(db: DatabaseSync, config: AppConfig): SystemSe
   const webhookType: WebhookType =
     rawWebhookType && VALID_WEBHOOK_TYPES.has(rawWebhookType) ? rawWebhookType : 'wecom';
 
+  const rawDigestHour = Math.floor(parseNum('daily_digest_hour', 9));
+  const dailyDigestHour = rawDigestHour >= 0 && rawDigestHour <= 23 ? rawDigestHour : 9;
+
   return {
     orgName: map.get('org_name') || DEFAULT_ORG_NAME,
     protectionDays: parseNum('protection_days', 90),
@@ -71,6 +77,8 @@ export function getSystemSettings(db: DatabaseSync, config: AppConfig): SystemSe
     webhookUrl: map.get('webhook_url') || '',
     webhookNotifyCollision: map.get('webhook_notify_collision') !== '0',
     dailyRevealLimit: Math.max(0, Math.floor(parseNum('daily_reveal_limit', 30))),
+    dailyDigestEnabled: map.get('daily_digest_enabled') === '1',
+    dailyDigestHour,
   };
 }
 
@@ -172,6 +180,23 @@ export function updateSystemSettings(
     );
   }
 
+  const dailyDigestEnabled =
+    input.dailyDigestEnabled !== undefined
+      ? Boolean(input.dailyDigestEnabled)
+      : current.dailyDigestEnabled;
+
+  const dailyDigestHour =
+    input.dailyDigestHour !== undefined
+      ? Number(input.dailyDigestHour)
+      : current.dailyDigestHour;
+  if (!Number.isInteger(dailyDigestHour) || dailyDigestHour < 0 || dailyDigestHour > 23) {
+    throw new AppError(
+      400,
+      'INVALID_SETTINGS',
+      '每日运营早报推送时间须为 0~23 之间的整点小时'
+    );
+  }
+
   const now = new Date().toISOString();
   const pairs: Array<[string, string]> = [
     ['org_name', orgName],
@@ -186,6 +211,8 @@ export function updateSystemSettings(
     ['webhook_url', webhookUrl],
     ['webhook_notify_collision', webhookNotifyCollision ? '1' : '0'],
     ['daily_reveal_limit', String(dailyRevealLimit)],
+    ['daily_digest_enabled', dailyDigestEnabled ? '1' : '0'],
+    ['daily_digest_hour', String(dailyDigestHour)],
   ];
 
   const stmt = db.prepare(

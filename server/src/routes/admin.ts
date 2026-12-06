@@ -23,6 +23,7 @@ import {
 } from '../db/profileEdit.js';
 import { getSystemSettings, updateSystemSettings } from '../db/settings.js';
 import {
+  countDueFollowUps,
   getShanghaiTodayStartIso,
   getSubmissionDetailById,
   normalizeDateEnd,
@@ -36,6 +37,7 @@ import type {
   AdminDashboardResponse,
   AuditAction,
   AuditLogsResponse,
+  BatchSettleResult,
   MatchmakerAdminItem,
   MatchmakerStat,
   SubmissionRow,
@@ -56,8 +58,10 @@ import { getDefaultFormConfig } from '../utils/formConfig.js';
 import { resolveUploadPath, safeUnlinkFile } from '../utils/image.js';
 import { getStorageStatus } from '../utils/storage.js';
 import {
+  buildDailyDigestSnapshot,
   buildTestWebhookBody,
   postWebhookJson,
+  sendDailyDigestWebhook,
   VALID_WEBHOOK_TYPES,
 } from '../utils/webhook.js';
 
@@ -236,6 +240,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
 
     const settings = getSystemSettings(ctx.db, ctx.config);
     const storage = getStorageStatus(ctx.db, ctx.config, settings, false);
+    const dueFollowUpCount = countDueFollowUps(ctx.db);
 
     const response: AdminDashboardResponse = {
       summary: {
@@ -251,6 +256,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
         totalCommissionAmount: fenToYuan(periodAgg?.total_commission_fen),
         settledCommissionAmount: fenToYuan(periodAgg?.settled_commission_fen),
         pendingCommissionAmount: fenToYuan(periodAgg?.pending_commission_fen),
+        dueFollowUpCount,
       },
       matchmakerStats,
       storage,
@@ -492,7 +498,132 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
       keyword: query.keyword,
       dateFrom: query.dateFrom,
       dateTo: query.dateTo,
+      followUpDue: query.followUpDue === 'true' || query.followUpDue === '1',
     });
+  });
+
+  // V1.2: Batch Commission Settlement
+  app.post('/api/admin/submissions/batch-settle', { preHandler: [requireAdmin] }, async (request) => {
+    const body = (request.body ?? {}) as Record<string, unknown>;
+
+    if (!Array.isArray(body.submissionIds)) {
+      throw new AppError(400, 'INVALID_SUBMISSION_IDS', '请选择至少 1 条要结算的客户记录');
+    }
+
+    const uniqueIds: number[] = [];
+    const seen = new Set<number>();
+    for (const raw of body.submissionIds) {
+      if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
+        throw new AppError(400, 'INVALID_SUBMISSION_IDS', 'submissionIds 必须为正整数数组');
+      }
+      if (!seen.has(raw)) {
+        seen.add(raw);
+        uniqueIds.push(raw);
+      }
+    }
+
+    if (uniqueIds.length < 1 || uniqueIds.length > 200) {
+      throw new AppError(400, 'INVALID_SUBMISSION_IDS', '单次批量结算仅支持 1~200 条记录');
+    }
+
+    const settlementBatch =
+      typeof body.settlementBatch === 'string' ? body.settlementBatch.trim() : '';
+    if (settlementBatch.length < 1 || settlementBatch.length > 60) {
+      throw new AppError(400, 'INVALID_SETTLEMENT_BATCH', '结算批次名称长度须在 1~60 字之间');
+    }
+
+    let adminNote = '';
+    if (body.adminNote !== undefined && body.adminNote !== null) {
+      if (typeof body.adminNote !== 'string') {
+        throw new AppError(400, 'INVALID_NOTE', '管理员备注必须为文本');
+      }
+      adminNote = body.adminNote.trim();
+      if (adminNote.length > 500) {
+        throw new AppError(400, 'INVALID_NOTE', '管理员备注长度不能超过 500 字');
+      }
+    }
+
+    const admin = request.currentUser!;
+    const nowIso = new Date().toISOString();
+    const settledIds: number[] = [];
+    let skippedCount = 0;
+    let totalSettledFen = 0;
+
+    withTransaction(ctx.db, () => {
+      const placeholders = uniqueIds.map(() => '?').join(',');
+      const rows = ctx.db
+        .prepare(
+          `SELECT id, status, commission_amount_fen, settled_at, admin_note
+           FROM submissions
+           WHERE id IN (${placeholders})`
+        )
+        .all(...uniqueIds) as Array<{
+        id: number;
+        status: SubmissionStatus;
+        commission_amount_fen: number | null;
+        settled_at: string | null;
+        admin_note: string | null;
+      }>;
+
+      const rowById = new Map<number, (typeof rows)[number]>();
+      for (const r of rows) {
+        rowById.set(Number(r.id), r);
+      }
+
+      const updateStmt = ctx.db.prepare(
+        `UPDATE submissions
+         SET status = 'settled',
+             settlement_batch = ?,
+             settled_at = COALESCE(NULLIF(settled_at, ''), ?),
+             admin_note = ?,
+             updated_at = ?
+         WHERE id = ?`
+      );
+
+      for (const id of uniqueIds) {
+        const row = rowById.get(id);
+        if (!row || row.status === 'invalid' || row.status === 'settled') {
+          skippedCount += 1;
+          continue;
+        }
+
+        const existingNote = String(row.admin_note ?? '').trim();
+        const nextAdminNote = adminNote
+          ? (existingNote ? `${existingNote}\n${adminNote}` : adminNote).slice(0, 1000)
+          : String(row.admin_note ?? '');
+
+        updateStmt.run(settlementBatch, nowIso, nextAdminNote, nowIso, id);
+        totalSettledFen += Number(row.commission_amount_fen ?? 0);
+        settledIds.push(id);
+      }
+
+      if (settledIds.length > 0) {
+        const totalSettledCommission = fenToYuan(totalSettledFen);
+        ctx.db
+          .prepare(
+            `INSERT INTO ownership_logs (
+               submission_id, action, from_matchmaker_id, to_matchmaker_id,
+               operator_user_id, reason, created_at
+             ) VALUES (?, 'update_commission', NULL, NULL, ?, ?, ?)`
+          )
+          .run(
+            settledIds.length === 1 ? settledIds[0] : null,
+            Number(admin.id),
+            `管理员批量结算提成 ${settledIds.length} 单（批次：${settlementBatch}，合计 ¥${totalSettledCommission.toFixed(2)}）`,
+            nowIso
+          );
+      }
+    });
+
+    const result: BatchSettleResult = {
+      ok: true,
+      updatedCount: settledIds.length,
+      skippedCount,
+      totalSettledCommission: fenToYuan(totalSettledFen),
+      settledIds,
+    };
+
+    return result;
   });
 
   app.get<{ Params: { id: string } }>(
@@ -1548,6 +1679,54 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
         ok: true,
         statusCode,
         message: `测试消息发送成功（目标响应 HTTP ${statusCode}）`,
+      };
+    }
+  );
+
+  // V1.2: Manual Daily Operational Digest trigger (does not modify daily_digest_last_sent_date)
+  app.post(
+    '/api/admin/settings/send-daily-digest',
+    { preHandler: [requireAdmin] },
+    async (request) => {
+      const settings = getSystemSettings(ctx.db, ctx.config);
+      const body = (request.body ?? {}) as Record<string, unknown>;
+
+      const webhookType = (
+        body.webhookType !== undefined ? String(body.webhookType) : settings.webhookType
+      ) as WebhookType;
+      if (!VALID_WEBHOOK_TYPES.has(webhookType)) {
+        throw new AppError(
+          400,
+          'INVALID_WEBHOOK_TYPE',
+          'Webhook 类型仅支持 wecom、dingtalk、feishu 或 custom'
+        );
+      }
+
+      const webhookUrl =
+        body.webhookUrl !== undefined ? String(body.webhookUrl).trim() : settings.webhookUrl;
+
+      const { summary, topDueMatchmakers } = buildDailyDigestSnapshot(
+        ctx.db,
+        ctx.config,
+        settings
+      );
+
+      const { statusCode } = await sendDailyDigestWebhook(
+        {
+          webhookType,
+          webhookUrl,
+          orgName: settings.orgName,
+          adminUrl: `${ctx.config.publicBaseUrl}/admin/dashboard`,
+          allowTestLoopback: ctx.config.nodeEnv === 'test',
+        },
+        summary,
+        topDueMatchmakers
+      );
+
+      return {
+        ok: true,
+        statusCode,
+        summary,
       };
     }
   );

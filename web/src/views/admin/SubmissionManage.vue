@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import {
   Search,
   RotateCcw,
@@ -30,6 +30,8 @@ import {
   Tag,
   Coins,
   BadgeCheck,
+  QrCode,
+  CheckSquare,
 } from 'lucide-vue-next';
 import {
   apiGet,
@@ -39,14 +41,17 @@ import {
   formatDateTime,
   formatMoney,
 } from '@/api/client';
+import { useAuthStore } from '@/stores/auth';
 import StatusBadge from '@/components/StatusBadge.vue';
 import PhotoLightbox from '@/components/PhotoLightbox.vue';
 import ProfileEditModal from '@/components/ProfileEditModal.vue';
 import FollowupTimeline from '@/components/FollowupTimeline.vue';
+import GuestCardModal from '@/components/GuestCardModal.vue';
 import {
   STATUS_LABELS,
   AUDIT_ACTION_LABELS,
   type AuditAction,
+  type BatchSettleResult,
   type FollowupItem,
   type SubmissionItem,
   type SubmissionStatus,
@@ -56,6 +61,8 @@ import {
 } from '@/types';
 
 const route = useRoute();
+const router = useRouter();
+const authStore = useAuthStore();
 
 const ALL_STATUSES: SubmissionStatus[] = [
   'new',
@@ -143,6 +150,7 @@ const filters = ref({
   isCollision: '' as '' | 'true' | 'false',
   dateFrom: '',
   dateTo: '',
+  followUpDue: false,
 });
 
 const page = ref(1);
@@ -152,10 +160,168 @@ const items = ref<SubmissionItem[]>([]);
 const listLoading = ref(false);
 const listError = ref('');
 
+// Batch Selection & Settlement
+const selectedIds = ref<number[]>([]);
+
+function isRowSelectable(item: SubmissionItem): boolean {
+  return item.status !== 'settled' && item.status !== 'invalid';
+}
+
+function getRowSelectTooltip(item: SubmissionItem): string {
+  if (item.status === 'settled') return '该客户已完成提成结算，无需重复结清';
+  if (item.status === 'invalid') return '无效作废客户不可参与提成结算';
+  return '勾选加入批量结清提成';
+}
+
+const selectableItems = computed(() => items.value.filter(isRowSelectable));
+
+const selectedItems = computed(() => {
+  const idSet = new Set(selectedIds.value);
+  return items.value.filter((item) => idSet.has(item.id) && isRowSelectable(item));
+});
+
+const selectedCount = computed(() => selectedItems.value.length);
+
+const selectedCommissionTotal = computed(() => {
+  const totalFen = selectedItems.value.reduce(
+    (acc, item) => acc + Math.round((item.commissionAmount || 0) * 100),
+    0
+  );
+  return totalFen / 100;
+});
+
+const selectedZeroCommissionCount = computed(
+  () =>
+    selectedItems.value.filter((item) => !item.commissionAmount || item.commissionAmount <= 0)
+      .length
+);
+
+const allSelectableChecked = computed(
+  () =>
+    selectableItems.value.length > 0 &&
+    selectableItems.value.every((item) => selectedIds.value.includes(item.id))
+);
+
+const someSelectableChecked = computed(
+  () => selectedCount.value > 0 && !allSelectableChecked.value
+);
+
+function isRowSelected(id: number): boolean {
+  return selectedIds.value.includes(id);
+}
+
+function toggleRowSelection(item: SubmissionItem) {
+  if (!isRowSelectable(item)) return;
+  if (selectedIds.value.includes(item.id)) {
+    selectedIds.value = selectedIds.value.filter((id) => id !== item.id);
+  } else {
+    selectedIds.value = [...selectedIds.value, item.id];
+  }
+}
+
+function toggleSelectAllOnPage() {
+  if (allSelectableChecked.value) {
+    selectedIds.value = [];
+  } else {
+    selectedIds.value = selectableItems.value.map((item) => item.id);
+  }
+}
+
+function clearSelection() {
+  selectedIds.value = [];
+}
+
+function getDefaultSettlementBatch(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}月结`;
+}
+
+const batchSettleModalOpen = ref(false);
+const batchSettleSubmitting = ref(false);
+const batchSettleError = ref('');
+const batchSettleForm = ref({
+  settlementBatch: '',
+  adminNote: '',
+});
+
+function openBatchSettleModal() {
+  if (selectedCount.value === 0) return;
+  batchSettleForm.value = {
+    settlementBatch: getDefaultSettlementBatch(),
+    adminNote: '',
+  };
+  batchSettleError.value = '';
+  batchSettleModalOpen.value = true;
+}
+
+async function submitBatchSettle() {
+  if (batchSettleSubmitting.value) return;
+  batchSettleError.value = '';
+  const ids = selectedItems.value.map((item) => item.id);
+  const settlementBatch = batchSettleForm.value.settlementBatch.trim();
+  const adminNote = batchSettleForm.value.adminNote.trim();
+
+  if (!ids.length) {
+    batchSettleError.value = '请至少勾选 1 条待结算客户';
+    return;
+  }
+  if (!settlementBatch) {
+    batchSettleError.value = '请填写结算批次 / 单号（例如：2026-12月结）';
+    return;
+  }
+  if (settlementBatch.length > 60) {
+    batchSettleError.value = '结算批次 / 单号不能超过 60 个字符';
+    return;
+  }
+
+  batchSettleSubmitting.value = true;
+  try {
+    const res = await apiPost<BatchSettleResult>('/api/admin/submissions/batch-settle', {
+      submissionIds: ids,
+      settlementBatch,
+      adminNote: adminNote || undefined,
+    });
+    batchSettleModalOpen.value = false;
+    clearSelection();
+    const skippedSuffix =
+      res.skippedCount > 0 ? `（跳过 ${res.skippedCount} 单不可结记录）` : '';
+    showToast(
+      `成功结清 ${res.updatedCount} 单，合计 ${formatMoney(res.totalSettledCommission)}${skippedSuffix}`
+    );
+    const tasks: Array<Promise<unknown>> = [loadSubmissions(false)];
+    if (detail.value && res.settledIds.includes(detail.value.id)) {
+      tasks.push(fetchSubmissionDetail(detail.value.id, Boolean(revealedPii.value)));
+    }
+    await Promise.all(tasks);
+  } catch (err) {
+    batchSettleError.value = err instanceof ApiError ? err.message : '批量结清提成失败，请重试';
+  } finally {
+    batchSettleSubmitting.value = false;
+  }
+}
+
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)));
+
+function syncFollowUpQuery(enabled: boolean) {
+  const nextQuery = { ...route.query };
+  if (enabled) {
+    nextQuery.followUpDue = 'true';
+  } else {
+    delete nextQuery.followUpDue;
+  }
+  void router.replace({ query: nextQuery });
+}
+
+function toggleFollowUpDue() {
+  filters.value.followUpDue = !filters.value.followUpDue;
+  syncFollowUpQuery(filters.value.followUpDue);
+  void loadSubmissions(true);
+}
 
 async function loadSubmissions(resetPage = false) {
   if (resetPage) page.value = 1;
+  clearSelection();
   listLoading.value = true;
   listError.value = '';
   try {
@@ -168,6 +334,7 @@ async function loadSubmissions(resetPage = false) {
       isCollision: filters.value.isCollision || undefined,
       dateFrom: filters.value.dateFrom || undefined,
       dateTo: filters.value.dateTo || undefined,
+      followUpDue: filters.value.followUpDue ? true : undefined,
     });
     items.value = res.items || [];
     total.value = res.total || 0;
@@ -190,7 +357,21 @@ function handleResetFilters() {
     isCollision: '',
     dateFrom: '',
     dateTo: '',
+    followUpDue: false,
   };
+  if (
+    route.query.followUpDue !== undefined ||
+    route.query.ownerId !== undefined ||
+    route.query.status !== undefined ||
+    route.query.keyword !== undefined
+  ) {
+    const nextQuery = { ...route.query };
+    delete nextQuery.followUpDue;
+    delete nextQuery.ownerId;
+    delete nextQuery.status;
+    delete nextQuery.keyword;
+    void router.replace({ query: nextQuery });
+  }
   void loadSubmissions(true);
 }
 
@@ -212,6 +393,20 @@ const detailLoading = ref(false);
 const detailError = ref('');
 const detail = ref<SubmissionItem | null>(null);
 const profileEditOpen = ref(false);
+const guestCardOpen = ref(false);
+
+const detailOwnerQrUrl = computed(() => {
+  if (!detail.value) return '';
+  const owner = matchmakers.value.find((m) => m.id === detail.value?.ownerMatchmakerId);
+  const qrCode = owner?.qrCode || authStore.user?.qrCode || '';
+  if (qrCode) {
+    return `${window.location.origin}/f/${qrCode}`;
+  }
+  if (owner?.formUrl) {
+    return owner.formUrl;
+  }
+  return window.location.origin;
+});
 
 // Reveal PII state
 const revealing = ref(false);
@@ -318,6 +513,7 @@ function closeDrawer() {
   drawerOpen.value = false;
   reassignModalOpen.value = false;
   profileEditOpen.value = false;
+  guestCardOpen.value = false;
 }
 
 async function handleRevealPii() {
@@ -566,6 +762,17 @@ watch(
 );
 
 watch(
+  () => route.query.followUpDue,
+  (val) => {
+    const next = val === 'true' || val === '1';
+    if (next !== filters.value.followUpDue) {
+      filters.value.followUpDue = next;
+      void loadSubmissions(true);
+    }
+  }
+);
+
+watch(
   () => route.query.submissionId,
   (val) => {
     if (typeof val === 'string') {
@@ -586,6 +793,9 @@ onMounted(() => {
   }
   if (typeof route.query.keyword === 'string') {
     filters.value.keyword = route.query.keyword;
+  }
+  if (route.query.followUpDue === 'true' || route.query.followUpDue === '1') {
+    filters.value.followUpDue = true;
   }
 
   void Promise.all([loadMatchmakers(), loadMaxPhotosSetting(), loadSubmissions(true)]).then(() => {
@@ -701,8 +911,8 @@ onMounted(() => {
         </div>
       </div>
 
-      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
-        <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+        <div class="flex flex-wrap items-center gap-2.5">
           <div class="flex items-center gap-1.5 text-xs text-slate-500">
             <span>提交日期：</span>
             <input
@@ -717,6 +927,22 @@ onMounted(() => {
               class="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white focus:border-rose-500"
             />
           </div>
+
+          <button
+            type="button"
+            :aria-pressed="filters.followUpDue"
+            class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-xs font-semibold transition cursor-pointer"
+            :class="
+              filters.followUpDue
+                ? 'bg-amber-500 text-white border-amber-500 shadow-xs hover:bg-amber-600'
+                : 'bg-amber-50/70 text-amber-800 border-amber-200/90 hover:bg-amber-100/80 hover:border-amber-300'
+            "
+            @click="toggleFollowUpDue"
+          >
+            <CalendarClock class="w-3.5 h-3.5 shrink-0" />
+            <span>仅看今日/逾期需跟进</span>
+            <Check v-if="filters.followUpDue" class="w-3.5 h-3.5 shrink-0" />
+          </button>
         </div>
 
         <div class="flex items-center gap-2">
@@ -740,6 +966,48 @@ onMounted(() => {
       </div>
     </form>
 
+    <!-- Batch Settlement Action Bar -->
+    <div
+      v-if="selectedCount > 0"
+      class="rounded-2xl bg-rose-50/90 border border-rose-200/90 px-4 py-3 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+    >
+      <div class="flex items-center gap-2.5 text-sm text-rose-950 flex-wrap">
+        <div class="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0">
+          <CheckSquare class="w-4 h-4" />
+        </div>
+        <div class="leading-snug">
+          <span>
+            已选 <strong class="text-rose-700 tabular-nums">{{ selectedCount }}</strong> 条客户
+          </span>
+          <span class="mx-1.5 text-rose-300">·</span>
+          <span>
+            涉及应发提成总额
+            <strong class="text-rose-700 font-bold tabular-nums">
+              {{ formatMoney(selectedCommissionTotal) }}
+            </strong>
+          </span>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          class="px-3.5 py-2 rounded-xl bg-white hover:bg-rose-100/70 border border-rose-200 text-rose-700 text-xs font-semibold transition"
+          @click="clearSelection"
+        >
+          清空选择
+        </button>
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs transition"
+          @click="openBatchSettleModal"
+        >
+          <BadgeCheck class="w-4 h-4" />
+          一键批量结清提成
+        </button>
+      </div>
+    </div>
+
     <!-- List Error -->
     <div
       v-if="listError"
@@ -753,16 +1021,41 @@ onMounted(() => {
 
     <!-- Submissions Data Table -->
     <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
-      <div class="px-5 py-3 border-b border-slate-100 flex items-center justify-between text-xs text-slate-500">
-        <span>共检索到 <strong class="text-slate-900">{{ total }}</strong> 条客户登记记录</span>
-        <span>点击任意行或「查看详情」可补录资料、记录跟进、核算提成及改派归属</span>
+      <div class="px-5 py-3 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs text-slate-500">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span>共检索到 <strong class="text-slate-900">{{ total }}</strong> 条客户登记记录</span>
+          <span
+            v-if="filters.followUpDue"
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-600/25 font-medium"
+          >
+            <CalendarClock class="w-3 h-3" />
+            仅显示今日/逾期需跟进（最逾期优先）
+          </span>
+        </div>
+        <span>勾选未结客户可批量结清提成；点击行查看详情</span>
       </div>
 
       <div class="overflow-x-auto">
-        <table class="w-full min-w-[1080px] text-left border-collapse">
+        <table class="w-full min-w-[1120px] text-left border-collapse">
           <thead>
             <tr class="bg-slate-50/90 border-b border-slate-200/80 text-xs font-semibold text-slate-600">
-              <th class="py-3 pl-5 pr-2 w-16">ID</th>
+              <th class="py-3 pl-4 pr-2 w-10 text-center">
+                <input
+                  type="checkbox"
+                  aria-label="全选本页可结算客户"
+                  :checked="allSelectableChecked"
+                  :indeterminate="someSelectableChecked"
+                  :disabled="selectableItems.length === 0"
+                  :title="
+                    selectableItems.length > 0
+                      ? '全选本页可结算客户（已自动跳过已结提成与无效作废）'
+                      : '本页无可批量结算客户'
+                  "
+                  class="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer align-middle"
+                  @change="toggleSelectAllOnPage"
+                />
+              </th>
+              <th class="py-3 pl-2 pr-2 w-16">ID</th>
               <th class="py-3 px-3">客户资料</th>
               <th class="py-3 px-3">脱敏手机与身份核验</th>
               <th class="py-3 px-3">提成归属红娘</th>
@@ -774,18 +1067,35 @@ onMounted(() => {
           </thead>
           <tbody class="divide-y divide-slate-100 text-sm">
             <tr v-if="listLoading && !items.length">
-              <td colspan="8" class="py-12 text-center text-slate-400">正在加载客户记录...</td>
+              <td colspan="9" class="py-12 text-center text-slate-400">正在加载客户记录...</td>
             </tr>
             <tr v-else-if="!items.length">
-              <td colspan="8" class="py-12 text-center text-slate-400">暂无符合筛选条件的客户记录</td>
+              <td colspan="9" class="py-12 text-center text-slate-400">暂无符合筛选条件的客户记录</td>
             </tr>
             <tr
               v-for="item in items"
               :key="item.id"
-              class="hover:bg-rose-50/30 transition-colors cursor-pointer"
+              class="transition-colors cursor-pointer"
+              :class="isRowSelected(item.id) ? 'bg-rose-50/60 hover:bg-rose-50/80' : 'hover:bg-rose-50/30'"
               @click="openDetail(item)"
             >
-              <td class="py-3.5 pl-5 pr-2 text-xs font-mono text-slate-500">#{{ item.id }}</td>
+              <td
+                class="py-3.5 pl-4 pr-2 w-10 text-center"
+                :title="getRowSelectTooltip(item)"
+                @click.stop
+              >
+                <input
+                  type="checkbox"
+                  :aria-label="`选择客户 #${item.id} ${item.fullName}`"
+                  :checked="isRowSelected(item.id)"
+                  :disabled="!isRowSelectable(item)"
+                  :title="getRowSelectTooltip(item)"
+                  class="h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer align-middle"
+                  @click.stop
+                  @change="toggleRowSelection(item)"
+                />
+              </td>
+              <td class="py-3.5 pl-2 pr-2 text-xs font-mono text-slate-500">#{{ item.id }}</td>
 
               <td class="py-3.5 px-3">
                 <div class="flex items-center gap-1.5 flex-wrap">
@@ -997,7 +1307,16 @@ onMounted(() => {
               </p>
             </div>
 
-            <div class="flex items-center gap-2 shrink-0">
+            <div class="flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
+              <button
+                v-if="detail"
+                type="button"
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 text-xs font-semibold transition"
+                @click="guestCardOpen = true"
+              >
+                <QrCode class="w-3.5 h-3.5" />
+                生成脱敏推荐卡
+              </button>
               <button
                 v-if="detail"
                 type="button"
@@ -1627,6 +1946,123 @@ onMounted(() => {
       @close="profileEditOpen = false"
       @saved="handleProfileSaved"
     />
+
+    <!-- ==================== Guest Recommendation Card Modal ==================== -->
+    <GuestCardModal
+      :open="guestCardOpen"
+      :submission="detail"
+      :qr-url="detailOwnerQrUrl"
+      :org-name="authStore.orgName"
+      :matchmaker-name="detail?.ownerMatchmakerName || authStore.user?.displayName || ''"
+      @close="guestCardOpen = false"
+    />
+
+    <!-- ==================== Batch Commission Settlement Modal ==================== -->
+    <Teleport to="body">
+      <div
+        v-if="batchSettleModalOpen"
+        class="fixed inset-0 z-60 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        @click.self="!batchSettleSubmitting && (batchSettleModalOpen = false)"
+      >
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md border border-rose-100 overflow-hidden">
+          <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+            <div class="flex items-center gap-2.5">
+              <div class="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
+                <BadgeCheck class="w-4 h-4" />
+              </div>
+              <div>
+                <h3 class="font-semibold text-slate-900">批量结清红娘提成</h3>
+                <p class="text-[11px] text-slate-500">状态将统一变更为「已结提成」并记入审计日志</p>
+              </div>
+            </div>
+            <button
+              v-if="!batchSettleSubmitting"
+              type="button"
+              class="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+              @click="batchSettleModalOpen = false"
+            >
+              <X class="w-4 h-4" />
+            </button>
+          </div>
+
+          <form class="p-5 space-y-4" @submit.prevent="submitBatchSettle">
+            <!-- Summary Card -->
+            <div class="rounded-xl bg-rose-50/75 border border-rose-200/80 px-4 py-3 space-y-2 text-xs">
+              <div class="flex items-center justify-between">
+                <span class="text-rose-900/80">本次拟结清客户数</span>
+                <strong class="text-sm text-rose-700 tabular-nums">{{ selectedCount }} 单</strong>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="text-rose-900/80">涉及应发提成总额</span>
+                <strong class="text-base font-bold text-rose-700 tabular-nums">
+                  {{ formatMoney(selectedCommissionTotal) }}
+                </strong>
+              </div>
+              <p
+                v-if="selectedZeroCommissionCount > 0"
+                class="pt-1.5 border-t border-rose-200/70 text-[11px] text-amber-800 leading-relaxed"
+              >
+                提示：其中 {{ selectedZeroCommissionCount }} 条记录当前应发提成为 ¥0.00，确认后同样会标记为「已结提成」。
+              </p>
+            </div>
+
+            <div>
+              <label class="block text-sm font-medium text-slate-700 mb-1">
+                结算批次 / 单号 <span class="text-rose-500">*</span>
+              </label>
+              <input
+                v-model="batchSettleForm.settlementBatch"
+                type="text"
+                required
+                maxlength="60"
+                placeholder="例如：2026-12月结"
+                class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+              />
+              <p class="text-[11px] text-slate-400 mt-1">
+                统一写入所选客户的结算批次字段，便于后续财务对账追踪（1~60 字）
+              </p>
+            </div>
+
+            <div>
+              <label class="block text-sm font-medium text-slate-700 mb-1">
+                批量结算备注（选填）
+              </label>
+              <textarea
+                v-model="batchSettleForm.adminNote"
+                rows="2"
+                maxlength="300"
+                placeholder="例如：12月工资条对公转账结清，可留空"
+                class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+              />
+            </div>
+
+            <p v-if="batchSettleError" class="text-sm text-rose-600 bg-rose-50 px-3 py-2 rounded-lg">
+              {{ batchSettleError }}
+            </p>
+
+            <div class="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                :disabled="batchSettleSubmitting"
+                class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                @click="batchSettleModalOpen = false"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                :disabled="batchSettleSubmitting"
+                class="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-sm font-semibold transition"
+              >
+                <Loader2 v-if="batchSettleSubmitting" class="w-4 h-4 animate-spin" />
+                <BadgeCheck v-else class="w-4 h-4" />
+                {{ batchSettleSubmitting ? '结清处理中...' : '确认批量结清' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </Teleport>
 
     <!-- ==================== Manual Reassign Ownership Modal ==================== -->
     <Teleport to="body">

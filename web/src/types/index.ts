@@ -275,6 +275,7 @@ export interface MatchmakerOverview {
   pendingCommission: number;
   dailyRevealUsed: number;
   dailyRevealLimit: number;
+  dueFollowUpCount: number;
   qrCode: string;
   formUrl: string;
   orgName: string;
@@ -361,6 +362,7 @@ export interface AdminDashboardResponse {
     totalCommissionAmount: number;
     settledCommissionAmount: number;
     pendingCommissionAmount: number;
+    dueFollowUpCount: number;
   };
   matchmakerStats: MatchmakerStat[];
   storage: StorageStatus;
@@ -379,6 +381,26 @@ export interface SystemSettings {
   webhookUrl: string;
   webhookNotifyCollision: boolean;
   dailyRevealLimit: number;
+  dailyDigestEnabled: boolean;
+  dailyDigestHour: number;
+}
+
+export interface BatchSettleResult {
+  ok: true;
+  updatedCount: number;
+  skippedCount: number;
+  totalSettledCommission: number;
+  settledIds: number[];
+}
+
+export interface DailyDigestSummary {
+  dateLabel: string;
+  yesterdayNewCount: number;
+  yesterdayCollisionCount: number;
+  dueFollowUpCount: number;
+  pendingCommissionAmount: number;
+  storageUsagePercent: number;
+  storageLevel: StorageAlertLevel;
 }
 
 export const STATUS_LABELS: Record<SubmissionStatus, string> = {

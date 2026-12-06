@@ -482,3 +482,53 @@ CREATE INDEX IF NOT EXISTS idx_followups_submission ON submission_followups(subm
      ```
    - Emits:
      - `(e: 'added', item: FollowupItem)`
+
+
+---
+
+## 7. V1.2 业务端收官扩展契约（批量结算、待跟进视图、定时早报、脱敏推荐卡、PWA）
+
+### 7.1 `system_settings` 新增配置键
+- `daily_digest_enabled`: `'0' | '1'`（默认 `'0'`，每日定时运营早报总开关）
+- `daily_digest_hour`: string 整数 `'0'..'23'`（默认 `'9'`，北京时间推送整点小时）
+- `daily_digest_last_sent_date`: 内部去重状态键 `'YYYY-MM-DD'`（北京时间日期，防止服务重启重复发早报）
+
+### 7.2 V1.2 API 端点与扩展字段
+
+1. **批量结算提成（Admin）**：
+   - `POST /api/admin/submissions/batch-settle`
+   - Body: `{ submissionIds: number[], settlementBatch: string, adminNote?: string }`
+     - `submissionIds` 必填 1~200 个正整数 ID，`settlementBatch` 必填 1~60 字。
+     - 事务内处理：跳过不存在或 `status === 'invalid'` 或已为 `settled`（重复）的记录，将有效未结记录更新为 `status = 'settled'`、`settlement_batch = settlementBatch`、`settled_at = now`（若为空）、`admin_note`（若传入非空则追加或更新），同时写入 1 条汇总 `ownership_logs`（`action = 'update_commission'`，注明批量结算条数、批次号与总金额）。
+   - 返回：`{ ok: true, updatedCount: number, skippedCount: number, totalSettledCommission: number, settledIds: number[] }`
+
+2. **今日/逾期需跟进一键筛选**：
+   - `GET /api/matchmaker/submissions` & `GET /api/admin/submissions` 新增可选 Query：`followUpDue=true`
+     - 当 `followUpDue === 'true' || followUpDue === '1'` 时，过滤：`s.next_follow_up_at != '' AND s.next_follow_up_at <= <北京时间今日 YYYY-MM-DD> AND s.status NOT IN ('settled', 'invalid')`，且按 `s.next_follow_up_at ASC, s.created_at DESC` 排序（最逾期优先展示）。
+   - `GET /api/matchmaker/overview` 新增：`dueFollowUpCount: number`（该红娘名下今日及已逾期未结需跟进客户数）。
+   - `GET /api/admin/dashboard` `summary` 新增：`dueFollowUpCount: number`（全公司今日及已逾期未结需跟进客户数）。
+
+3. **每日定时运营早报（钉钉 / 企微 / 飞书 / 自定义）**：
+   - `GET /api/admin/settings` & `PUT /api/admin/settings` 新增字段：
+     - `dailyDigestEnabled: boolean`
+     - `dailyDigestHour: number`（0~23 整数，默认 9）
+   - `POST /api/admin/settings/send-daily-digest`（`admin`）：
+     - 立即汇总当前运营快照并同步推送到已配置（或 Body 覆盖的 `{ webhookType?, webhookUrl? }`）的 Webhook 群聊（不改写 `daily_digest_last_sent_date`）。
+     - 返回：`{ ok: true, statusCode: number, summary: DailyDigestSummary }`
+   - 后台定时调度：非测试环境每 60 秒检查一次北京时间；若 `webhookEnabled && webhookUrl && dailyDigestEnabled` 且当前北京时间小时 >= `dailyDigestHour` 且 `daily_digest_last_sent_date !== todayShanghai`，原子标记已发日期并异步推送今日运营早报。
+
+### 7.3 共享前端组件契约（脱敏嘉宾推荐卡弹窗）
+- `web/src/components/GuestCardModal.vue`
+  - Props:
+    ```ts
+    {
+      open: boolean;
+      submission: SubmissionItem | null;
+      qrUrl: string;           // 红娘或机构推广活码完整链接
+      orgName: string;
+      matchmakerName: string;
+      contactWechat?: string;
+    }
+    ```
+  - Emits: `(e: 'close'): void`
+  - 严禁在海报中出现真实手机号、微信号、身份证号或完整真实姓名（仅用脱敏姓氏称呼如 `张女士`/`李先生` 或 `guestNickname`）。

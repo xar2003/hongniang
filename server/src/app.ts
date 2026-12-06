@@ -16,6 +16,7 @@ import { CaptchaService } from './utils/captcha.js';
 import { AppError } from './utils/errors.js';
 import { cleanupOrphanedUploads } from './utils/image.js';
 import { SlidingWindowRateLimiter } from './utils/rateLimit.js';
+import { maybeRunScheduledDailyDigest } from './utils/webhook.js';
 
 export interface CreatedApp {
   app: FastifyInstance;
@@ -160,8 +161,22 @@ export async function createApp(overrides: AppConfigOverrides = {}): Promise<Cre
   }, 60 * 60 * 1000);
   cleanupTimer.unref();
 
+  // V1.2: Scheduled Daily Operational Digest check every 60s (disabled in test env)
+  let digestTimer: ReturnType<typeof setInterval> | null = null;
+  if (config.nodeEnv !== 'test') {
+    digestTimer = setInterval(() => {
+      void maybeRunScheduledDailyDigest(db, config, app.log).catch((err) => {
+        app.log.warn({ err }, 'Daily digest scheduler tick failed');
+      });
+    }, 60 * 1000);
+    digestTimer.unref();
+  }
+
   app.addHook('onClose', async () => {
     clearInterval(cleanupTimer);
+    if (digestTimer) {
+      clearInterval(digestTimer);
+    }
     try {
       db.close();
     } catch {

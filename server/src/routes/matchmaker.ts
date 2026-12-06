@@ -11,6 +11,7 @@ import {
 } from '../db/profileEdit.js';
 import { getSystemSettings } from '../db/settings.js';
 import {
+  countDueFollowUps,
   getSubmissionDetailById,
   getTodayRevealCount,
   MATCHMAKER_ALLOWED_STATUSES,
@@ -70,6 +71,7 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
     };
 
     const dailyRevealUsed = getTodayRevealCount(ctx.db, ownerId);
+    const dueFollowUpCount = countDueFollowUps(ctx.db, ownerId);
 
     const overview: MatchmakerOverview = {
       totalCount: Number(row?.total_count ?? 0),
@@ -84,6 +86,7 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
       pendingCommission: fenToYuan(row?.pending_commission_fen),
       dailyRevealUsed,
       dailyRevealLimit: settings.dailyRevealLimit,
+      dueFollowUpCount,
       qrCode: String(user.qr_code),
       formUrl: `${ctx.config.publicBaseUrl}/f/${user.qr_code}`,
       orgName: settings.orgName,
@@ -134,6 +137,7 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
       keyword: query.keyword,
       dateFrom: query.dateFrom,
       dateTo: query.dateTo,
+      followUpDue: query.followUpDue === 'true' || query.followUpDue === '1',
     });
   });
 

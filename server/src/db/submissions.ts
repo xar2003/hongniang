@@ -65,6 +65,46 @@ export function getShanghaiTodayStartIso(nowMs = Date.now()): string {
   return new Date(Date.UTC(y, m, d, 0, 0, 0, 0) - tzOffsetMs).toISOString();
 }
 
+export function getShanghaiTodayDateString(nowMs = Date.now()): string {
+  const tzOffsetMs = 8 * 60 * 60 * 1000;
+  const local = new Date(nowMs + tzOffsetMs);
+  const y = local.getUTCFullYear();
+  const m = String(local.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(local.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function countDueFollowUps(
+  db: DatabaseSync,
+  ownerId?: number,
+  nowMs = Date.now()
+): number {
+  const todayShanghai = getShanghaiTodayDateString(nowMs);
+  if (ownerId !== undefined && Number.isInteger(ownerId)) {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM submissions
+         WHERE owner_matchmaker_id = ?
+           AND next_follow_up_at != ''
+           AND next_follow_up_at <= ?
+           AND status NOT IN ('settled', 'invalid')`
+      )
+      .get(ownerId, todayShanghai) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM submissions
+       WHERE next_follow_up_at != ''
+         AND next_follow_up_at <= ?
+         AND status NOT IN ('settled', 'invalid')`
+    )
+    .get(todayShanghai) as { cnt: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
 export function getTodayRevealCount(
   db: DatabaseSync,
   userId: number,
@@ -92,6 +132,7 @@ export interface SubmissionQueryFilters {
   keyword?: string;
   dateFrom?: string;
   dateTo?: string;
+  followUpDue?: boolean;
 }
 
 export function normalizeDateStart(raw: string): string {
@@ -147,6 +188,14 @@ export function querySubmissionsPaginated(
     params.push(normalizeDateEnd(filters.dateTo));
   }
 
+  if (filters.followUpDue) {
+    const todayShanghai = getShanghaiTodayDateString();
+    whereClauses.push(
+      `s.next_follow_up_at != '' AND s.next_follow_up_at <= ? AND s.status NOT IN ('settled', 'invalid')`
+    );
+    params.push(todayShanghai);
+  }
+
   if (filters.keyword && filters.keyword.trim()) {
     const kw = filters.keyword.trim();
     const like = `%${kw}%`;
@@ -174,6 +223,9 @@ export function querySubmissionsPaginated(
   }
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+  const orderBySql = filters.followUpDue
+    ? 'ORDER BY s.next_follow_up_at ASC, s.created_at DESC, s.id DESC'
+    : 'ORDER BY s.created_at DESC, s.id DESC';
 
   const totalRow = db
     .prepare(`SELECT COUNT(*) AS cnt FROM submissions s ${whereSql}`)
@@ -191,7 +243,7 @@ export function querySubmissionsPaginated(
        LEFT JOIN users ou ON ou.id = s.owner_matchmaker_id
        LEFT JOIN users su ON su.id = s.source_matchmaker_id
        ${whereSql}
-       ORDER BY s.created_at DESC, s.id DESC
+       ${orderBySql}
        LIMIT ? OFFSET ?`
     )
     .all(...params, pageSize, offset) as unknown as SubmissionRow[];

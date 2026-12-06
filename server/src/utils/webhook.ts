@@ -1,5 +1,16 @@
-import type { WebhookType } from '../types.js';
+import type { DatabaseSync } from 'node:sqlite';
+import type { AppConfig } from '../config.js';
+import { fenToYuan } from '../db/mappers.js';
+import { getSystemSettings } from '../db/settings.js';
+import { countDueFollowUps } from '../db/submissions.js';
+import type {
+  DailyDigestSummary,
+  StorageAlertLevel,
+  SystemSettings,
+  WebhookType,
+} from '../types.js';
 import { AppError } from './errors.js';
+import { getStorageStatus } from './storage.js';
 
 export const VALID_WEBHOOK_TYPES = new Set<WebhookType>([
   'wecom',
@@ -391,4 +402,344 @@ export async function sendNewSubmissionWebhook(
 ): Promise<void> {
   const body = buildSubmissionWebhookBody(opts.webhookType, payload);
   await postWebhookJson(opts.webhookUrl, body, Boolean(opts.allowTestLoopback));
+}
+
+// ============================================================================
+// V1.2 Daily Operational Digest Webhook & Scheduler
+// ============================================================================
+
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+const STORAGE_LEVEL_LABELS: Record<StorageAlertLevel, string> = {
+  ok: '正常',
+  warn: '偏高预警',
+  critical: '严重告警',
+  blocked: '空间熔断',
+};
+
+export interface DueMatchmakerCount {
+  displayName: string;
+  count: number;
+}
+
+export interface DailyDigestSnapshot {
+  summary: DailyDigestSummary;
+  topDueMatchmakers: DueMatchmakerCount[];
+}
+
+export interface DigestLogger {
+  info?: (obj: Record<string, unknown>, msg?: string) => void;
+  warn?: (obj: Record<string, unknown>, msg?: string) => void;
+}
+
+export interface DailyDigestScheduleResult {
+  triggered: boolean;
+  reason?: 'disabled' | 'before_hour' | 'already_sent' | 'in_flight' | 'retry_throttled' | 'send_failed';
+  statusCode?: number;
+  summary?: DailyDigestSummary;
+  error?: string;
+}
+
+function getShanghaiDateParts(nowMs = Date.now()): {
+  dateStr: string;
+  hour: number;
+  yesterdayStartIso: string;
+  yesterdayEndIso: string;
+} {
+  const sh = new Date(nowMs + SHANGHAI_OFFSET_MS);
+  const year = sh.getUTCFullYear();
+  const month = sh.getUTCMonth();
+  const day = sh.getUTCDate();
+  const hour = sh.getUTCHours();
+
+  const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+
+  const todayStartUtcMs = Date.UTC(year, month, day, 0, 0, 0, 0) - SHANGHAI_OFFSET_MS;
+  const yesterdayStartUtcMs = todayStartUtcMs - 24 * 60 * 60 * 1000;
+  const yesterdayEndUtcMs = todayStartUtcMs - 1;
+
+  return {
+    dateStr,
+    hour,
+    yesterdayStartIso: new Date(yesterdayStartUtcMs).toISOString(),
+    yesterdayEndIso: new Date(yesterdayEndUtcMs).toISOString(),
+  };
+}
+
+export function buildDailyDigestSnapshot(
+  db: DatabaseSync,
+  config: AppConfig,
+  settings: SystemSettings,
+  nowMs = Date.now()
+): DailyDigestSnapshot {
+  const { dateStr, yesterdayStartIso, yesterdayEndIso } = getShanghaiDateParts(nowMs);
+
+  const yesterdayRow = db
+    .prepare(
+      `SELECT
+         COUNT(*) AS total_cnt,
+         COALESCE(SUM(CASE WHEN is_collision = 1 THEN 1 ELSE 0 END), 0) AS collision_cnt
+       FROM submissions
+       WHERE created_at >= ? AND created_at <= ?`
+    )
+    .get(yesterdayStartIso, yesterdayEndIso) as
+    | { total_cnt: number; collision_cnt: number | null }
+    | undefined;
+
+  const dueFollowUpCount = countDueFollowUps(db, undefined, nowMs);
+
+  const topDueRows = db
+    .prepare(
+      `SELECT
+         u.display_name,
+         COUNT(s.id) AS cnt
+       FROM submissions s
+       INNER JOIN users u ON u.id = s.owner_matchmaker_id
+       WHERE s.next_follow_up_at != ''
+         AND s.next_follow_up_at <= ?
+         AND s.status NOT IN ('settled', 'invalid')
+       GROUP BY s.owner_matchmaker_id, u.display_name
+       ORDER BY cnt DESC, u.id ASC
+       LIMIT 5`
+    )
+    .all(dateStr) as Array<{ display_name: string; cnt: number }>;
+
+  const topDueMatchmakers: DueMatchmakerCount[] = topDueRows.map((r) => ({
+    displayName: String(r.display_name),
+    count: Number(r.cnt ?? 0),
+  }));
+
+  const pendingRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(commission_amount_fen), 0) AS pending_fen
+       FROM submissions
+       WHERE status NOT IN ('settled', 'invalid')`
+    )
+    .get() as { pending_fen: number | null } | undefined;
+
+  const storage = getStorageStatus(db, config, settings, false);
+
+  const summary: DailyDigestSummary = {
+    dateLabel: dateStr,
+    yesterdayNewCount: Number(yesterdayRow?.total_cnt ?? 0),
+    yesterdayCollisionCount: Number(yesterdayRow?.collision_cnt ?? 0),
+    dueFollowUpCount,
+    pendingCommissionAmount: fenToYuan(pendingRow?.pending_fen),
+    storageUsagePercent: storage.usagePercent,
+    storageLevel: storage.level,
+  };
+
+  return {
+    summary,
+    topDueMatchmakers,
+  };
+}
+
+export function buildDailyDigestWebhookBody(
+  webhookType: WebhookType,
+  orgName: string,
+  adminUrl: string,
+  summary: DailyDigestSummary,
+  topDueMatchmakers: DueMatchmakerCount[]
+): Record<string, unknown> {
+  const storageLabel = STORAGE_LEVEL_LABELS[summary.storageLevel] ?? summary.storageLevel;
+  const pendingText = `¥${summary.pendingCommissionAmount.toFixed(2)}`;
+  const topDueText = topDueMatchmakers
+    .map((m) => `${m.displayName}（${m.count}人）`)
+    .join('、');
+
+  if (webhookType === 'dingtalk') {
+    const lines = [
+      `### 【每日运营早报】${orgName}（${summary.dateLabel}）`,
+      `- 昨日新增客户：**${summary.yesterdayNewCount}** 人（其中撞单 **${summary.yesterdayCollisionCount}** 人）`,
+      `- 今日/逾期需跟进：**${summary.dueFollowUpCount}** 人`,
+    ];
+    if (topDueText) {
+      lines.push(`- 重点待跟进红娘：${topDueText}`);
+    }
+    lines.push(
+      `- 待结应发提成：**${pendingText}**`,
+      `- 磁盘空间占用：**${summary.storageUsagePercent}%**（${storageLabel}）`,
+      `- [前往管理后台查看详情](${adminUrl})`
+    );
+    return {
+      msgtype: 'markdown',
+      markdown: {
+        title: `【运营早报】${orgName} ${summary.dateLabel}`,
+        text: lines.join('\n\n'),
+      },
+    };
+  }
+
+  if (webhookType === 'wecom') {
+    const lines = [
+      `### 【每日运营早报】${orgName}（${summary.dateLabel}）`,
+      `> 昨日新增客户：**${summary.yesterdayNewCount}** 人（撞单 **${summary.yesterdayCollisionCount}** 人）`,
+      `> 今日/逾期需跟进：**${summary.dueFollowUpCount}** 人`,
+    ];
+    if (topDueText) {
+      lines.push(`> 重点待跟进红娘：${topDueText}`);
+    }
+    lines.push(
+      `> 待结应发提成：**${pendingText}**`,
+      `> 磁盘空间占用：**${summary.storageUsagePercent}%**（${storageLabel}）`,
+      `> [前往管理后台查看详情](${adminUrl})`
+    );
+    return {
+      msgtype: 'markdown',
+      markdown: {
+        content: lines.join('\n'),
+      },
+    };
+  }
+
+  if (webhookType === 'feishu') {
+    const lines = [
+      `【每日运营早报】${orgName}（${summary.dateLabel}）`,
+      `昨日新增客户：${summary.yesterdayNewCount} 人（其中撞单 ${summary.yesterdayCollisionCount} 人）`,
+      `今日/逾期需跟进：${summary.dueFollowUpCount} 人`,
+    ];
+    if (topDueText) {
+      lines.push(`重点待跟进红娘：${topDueText}`);
+    }
+    lines.push(
+      `待结应发提成：${pendingText}`,
+      `磁盘空间占用：${summary.storageUsagePercent}%（${storageLabel}）`,
+      `管理后台：${adminUrl}`
+    );
+    return {
+      msgtype: 'text',
+      msg_type: 'text',
+      content: {
+        text: lines.join('\n'),
+      },
+    };
+  }
+
+  return {
+    event: 'daily.digest',
+    orgName,
+    summary,
+    topDueMatchmakers,
+    adminUrl,
+    generatedAt: new Date().toISOString(),
+  };
+}
+
+export async function sendDailyDigestWebhook(
+  opts: {
+    webhookType: WebhookType;
+    webhookUrl: string;
+    orgName: string;
+    adminUrl: string;
+    allowTestLoopback?: boolean;
+  },
+  summary: DailyDigestSummary,
+  topDueMatchmakers: DueMatchmakerCount[]
+): Promise<{ statusCode: number }> {
+  const body = buildDailyDigestWebhookBody(
+    opts.webhookType,
+    opts.orgName,
+    opts.adminUrl,
+    summary,
+    topDueMatchmakers
+  );
+  return postWebhookJson(opts.webhookUrl, body, Boolean(opts.allowTestLoopback));
+}
+
+interface DigestRunState {
+  inFlight: boolean;
+  lastFailedDateHour: string;
+}
+
+const digestRunStates = new WeakMap<DatabaseSync, DigestRunState>();
+
+function getDigestRunState(db: DatabaseSync): DigestRunState {
+  let state = digestRunStates.get(db);
+  if (!state) {
+    state = { inFlight: false, lastFailedDateHour: '' };
+    digestRunStates.set(db, state);
+  }
+  return state;
+}
+
+export async function maybeRunScheduledDailyDigest(
+  db: DatabaseSync,
+  config: AppConfig,
+  logger?: DigestLogger,
+  nowMs = Date.now()
+): Promise<DailyDigestScheduleResult> {
+  const settings = getSystemSettings(db, config);
+  if (!settings.webhookEnabled || !settings.webhookUrl || !settings.dailyDigestEnabled) {
+    return { triggered: false, reason: 'disabled' };
+  }
+
+  const { dateStr: todayShanghai, hour } = getShanghaiDateParts(nowMs);
+  if (hour < settings.dailyDigestHour) {
+    return { triggered: false, reason: 'before_hour' };
+  }
+
+  const lastRow = db
+    .prepare(`SELECT value FROM system_settings WHERE key = 'daily_digest_last_sent_date'`)
+    .get() as { value?: string } | undefined;
+  const lastSentDate = String(lastRow?.value ?? '').trim();
+  if (lastSentDate === todayShanghai) {
+    return { triggered: false, reason: 'already_sent' };
+  }
+
+  const state = getDigestRunState(db);
+  if (state.inFlight) {
+    return { triggered: false, reason: 'in_flight' };
+  }
+
+  const dateHourKey = `${todayShanghai}-${hour}`;
+  if (state.lastFailedDateHour === dateHourKey) {
+    return { triggered: false, reason: 'retry_throttled' };
+  }
+
+  state.inFlight = true;
+  try {
+    const { summary, topDueMatchmakers } = buildDailyDigestSnapshot(db, config, settings, nowMs);
+    const { statusCode } = await sendDailyDigestWebhook(
+      {
+        webhookType: settings.webhookType,
+        webhookUrl: settings.webhookUrl,
+        orgName: settings.orgName,
+        adminUrl: `${config.publicBaseUrl}/admin/dashboard`,
+        allowTestLoopback: config.nodeEnv === 'test',
+      },
+      summary,
+      topDueMatchmakers
+    );
+
+    const nowIso = new Date(nowMs).toISOString();
+    db.prepare(
+      `INSERT INTO system_settings (key, value, updated_at)
+       VALUES ('daily_digest_last_sent_date', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    ).run(todayShanghai, nowIso);
+
+    state.lastFailedDateHour = '';
+    logger?.info?.({ date: todayShanghai, statusCode, summary }, 'Scheduled daily digest sent');
+
+    return {
+      triggered: true,
+      statusCode,
+      summary,
+    };
+  } catch (err) {
+    state.lastFailedDateHour = dateHourKey;
+    const errMsg = err instanceof Error ? err.message : String(err);
+    logger?.warn?.(
+      { date: todayShanghai, hour, err: errMsg },
+      'Scheduled daily digest delivery failed; will retry next hour'
+    );
+    return {
+      triggered: false,
+      reason: 'send_failed',
+      error: errMsg,
+    };
+  } finally {
+    state.inFlight = false;
+  }
 }

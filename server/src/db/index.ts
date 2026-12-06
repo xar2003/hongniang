@@ -192,6 +192,8 @@ export function runMigrations(db: DatabaseSync): void {
       ON submission_followups(submission_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_ownership_logs_action_op_created
       ON ownership_logs(action, operator_user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_submissions_next_followup
+      ON submissions(next_follow_up_at);
   `);
 
   // One-time seamless branding update: migrate untouched legacy default org name only

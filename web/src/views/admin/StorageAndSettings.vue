@@ -25,6 +25,7 @@ import {
   Send,
   Eye,
   EyeOff,
+  CalendarClock,
 } from 'lucide-vue-next';
 import {
   apiGet,
@@ -33,11 +34,13 @@ import {
   apiFetchBlob,
   ApiError,
   formatBytes,
+  formatMoney,
 } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import {
   STATUS_LABELS,
   WEBHOOK_TYPE_LABELS,
+  type DailyDigestSummary,
   type StorageStatus,
   type StorageAlertLevel,
   type SystemSettings,
@@ -267,6 +270,14 @@ function unwrapSettings(res: SettingsApiResponse): SystemSettings {
 
 const ALL_WEBHOOK_TYPES: WebhookType[] = ['wecom', 'dingtalk', 'feishu', 'custom'];
 
+const DAILY_DIGEST_HOURS: Array<{ value: number; label: string }> = Array.from(
+  { length: 24 },
+  (_, hour) => ({
+    value: hour,
+    label: `${String(hour).padStart(2, '0')}:00`,
+  })
+);
+
 const WEBHOOK_URL_PLACEHOLDERS: Record<WebhookType, string> = {
   wecom: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...',
   dingtalk: 'https://oapi.dingtalk.com/robot/send?access_token=...',
@@ -280,6 +291,12 @@ const settingsError = ref('');
 const showWebhookUrl = ref(false);
 const testingWebhook = ref(false);
 const webhookTestResult = ref<{ ok: boolean; message: string } | null>(null);
+const sendingDailyDigest = ref(false);
+const dailyDigestResult = ref<{
+  ok: boolean;
+  message: string;
+  summary?: DailyDigestSummary;
+} | null>(null);
 
 const settingsForm = ref<SystemSettings>({
   orgName: '非诚勿扰婚恋',
@@ -294,6 +311,8 @@ const settingsForm = ref<SystemSettings>({
   webhookUrl: '',
   webhookNotifyCollision: true,
   dailyRevealLimit: 30,
+  dailyDigestEnabled: false,
+  dailyDigestHour: 9,
 });
 
 const currentWebhookPlaceholder = computed(
@@ -328,15 +347,70 @@ async function loadSettings() {
   try {
     const res = await apiGet<SettingsApiResponse>('/api/admin/settings');
     const loaded = unwrapSettings(res);
+    const parsedHour = Number(loaded.dailyDigestHour);
     settingsForm.value = {
       ...settingsForm.value,
       ...loaded,
+      dailyDigestEnabled: Boolean(loaded.dailyDigestEnabled),
+      dailyDigestHour:
+        Number.isInteger(parsedHour) && parsedHour >= 0 && parsedHour <= 23 ? parsedHour : 9,
     };
     showWebhookUrl.value = !loaded.webhookUrl;
   } catch (err) {
     settingsError.value = err instanceof ApiError ? err.message : '加载系统设置失败';
   } finally {
     settingsLoading.value = false;
+  }
+}
+
+async function handleSendDailyDigest() {
+  if (sendingDailyDigest.value) return;
+  dailyDigestResult.value = null;
+  const url = settingsForm.value.webhookUrl.trim();
+  if (!url) {
+    dailyDigestResult.value = {
+      ok: false,
+      message: '请先在上方填写 Webhook 回调地址后再发送今日早报',
+    };
+    return;
+  }
+  if (!/^https?:\/\//i.test(url)) {
+    dailyDigestResult.value = {
+      ok: false,
+      message: 'Webhook 地址必须以 http:// 或 https:// 开头',
+    };
+    return;
+  }
+
+  sendingDailyDigest.value = true;
+  try {
+    const res = await apiPost<{
+      ok: true;
+      statusCode: number;
+      summary: DailyDigestSummary;
+    }>('/api/admin/settings/send-daily-digest', {
+      webhookType: settingsForm.value.webhookType,
+      webhookUrl: url,
+    });
+    const digest = res.summary;
+    const collisionHint =
+      digest.yesterdayCollisionCount > 0 ? `（含撞单 ${digest.yesterdayCollisionCount} 条）` : '';
+    const summaryText = `昨日新增 ${digest.yesterdayNewCount} 条${collisionHint} · 待跟进 ${digest.dueFollowUpCount} 人 · 待结提成 ${formatMoney(digest.pendingCommissionAmount)} · 磁盘 ${digest.storageUsagePercent.toFixed(1)}%`;
+    dailyDigestResult.value = {
+      ok: true,
+      message: `今日早报推送成功 (HTTP ${res.statusCode})：${summaryText}`,
+      summary: digest,
+    };
+    showToast('今日运营早报已成功推送至工作群');
+  } catch (err) {
+    const msg =
+      err instanceof ApiError
+        ? err.message
+        : '发送今日运营早报失败，请检查 Webhook 地址与机器人配置';
+    dailyDigestResult.value = { ok: false, message: msg };
+    showToast(msg, 'error');
+  } finally {
+    sendingDailyDigest.value = false;
   }
 }
 
@@ -418,6 +492,10 @@ async function saveSettings() {
     settingsError.value = 'Webhook 地址必须以 http:// 或 https:// 开头';
     return;
   }
+  if (!Number.isInteger(s.dailyDigestHour) || s.dailyDigestHour < 0 || s.dailyDigestHour > 23) {
+    settingsError.value = '每日定时运营早报推送时间须在 00:00 ~ 23:00 之间';
+    return;
+  }
 
   settingsSaving.value = true;
   try {
@@ -434,11 +512,19 @@ async function saveSettings() {
       webhookType: s.webhookType,
       webhookUrl: trimmedWebhookUrl,
       webhookNotifyCollision: s.webhookNotifyCollision,
+      dailyDigestEnabled: s.dailyDigestEnabled,
+      dailyDigestHour: s.dailyDigestHour,
     });
     const updated = unwrapSettings(res);
+    const parsedHour = Number(updated.dailyDigestHour);
     settingsForm.value = {
       ...settingsForm.value,
       ...updated,
+      dailyDigestEnabled: Boolean(updated.dailyDigestEnabled),
+      dailyDigestHour:
+        Number.isInteger(parsedHour) && parsedHour >= 0 && parsedHour <= 23
+          ? parsedHour
+          : s.dailyDigestHour,
     };
     authStore.orgName = updated.orgName;
     showToast('系统业务、安全与通知设置已保存生效');
@@ -1334,6 +1420,105 @@ onMounted(() => {
               <CheckCircle2 v-if="webhookTestResult.ok" class="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
               <AlertCircle v-else class="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               <span>{{ webhookTestResult.message }}</span>
+            </div>
+
+            <!-- Sub-card: Daily Scheduled Operational Digest -->
+            <div class="rounded-xl bg-white border border-slate-200/90 p-4 space-y-3.5">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="flex items-start sm:items-center gap-2.5">
+                  <div class="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
+                    <CalendarClock class="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 class="text-sm font-semibold text-slate-900">每日定时运营早报</h4>
+                    <p class="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                      自动汇总昨日新增线索与撞单数、今日到期/逾期需跟进客户、待结提成总额与 40G 磁盘占用状态，按北京时间每日定时推送至工作群
+                    </p>
+                  </div>
+                </div>
+
+                <!-- Daily Digest Toggle Switch -->
+                <label class="inline-flex items-center gap-2.5 cursor-pointer shrink-0 select-none">
+                  <span
+                    class="text-xs font-semibold"
+                    :class="settingsForm.dailyDigestEnabled ? 'text-emerald-700' : 'text-slate-500'"
+                  >
+                    开启每日定时运营早报
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label="开启每日定时运营早报"
+                    :aria-checked="settingsForm.dailyDigestEnabled"
+                    class="relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-rose-500 focus:ring-offset-1"
+                    :class="settingsForm.dailyDigestEnabled ? 'bg-rose-600' : 'bg-slate-300'"
+                    @click="settingsForm.dailyDigestEnabled = !settingsForm.dailyDigestEnabled"
+                  >
+                    <span
+                      class="pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-xs transform transition"
+                      :class="settingsForm.dailyDigestEnabled ? 'translate-x-5' : 'translate-x-0'"
+                    />
+                  </button>
+                </label>
+              </div>
+
+              <div
+                v-if="
+                  settingsForm.dailyDigestEnabled &&
+                  (!settingsForm.webhookEnabled || !settingsForm.webhookUrl.trim())
+                "
+                class="rounded-lg bg-amber-50 border border-amber-200/90 px-3 py-2 text-xs text-amber-900 flex items-start gap-2"
+              >
+                <AlertTriangle class="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                <span>
+                  定时早报复用上方群机器人通道，需同时开启「Webhook 推送」并填写有效 Webhook 回调地址后才会按时自动触发。
+                </span>
+              </div>
+
+              <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-0.5">
+                <div class="w-full sm:w-64">
+                  <label class="block text-xs font-medium text-slate-700 mb-1">
+                    每日推送时间（北京时间）
+                  </label>
+                  <select
+                    v-model.number="settingsForm.dailyDigestHour"
+                    class="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm tabular-nums focus:border-rose-500"
+                  >
+                    <option
+                      v-for="item in DAILY_DIGEST_HOURS"
+                      :key="item.value"
+                      :value="item.value"
+                    >
+                      {{ item.label }}（北京时间）
+                    </option>
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  :disabled="sendingDailyDigest"
+                  class="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 disabled:opacity-50 text-rose-700 text-xs font-semibold transition shrink-0"
+                  @click="handleSendDailyDigest"
+                >
+                  <Loader2 v-if="sendingDailyDigest" class="w-3.5 h-3.5 animate-spin" />
+                  <Send v-else class="w-3.5 h-3.5" />
+                  {{ sendingDailyDigest ? '正在推送今日早报...' : '立即发送一条今日早报' }}
+                </button>
+              </div>
+
+              <div
+                v-if="dailyDigestResult"
+                class="rounded-xl px-3.5 py-2.5 text-xs flex items-start gap-2 border"
+                :class="
+                  dailyDigestResult.ok
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border-rose-200 text-rose-700'
+                "
+              >
+                <CheckCircle2 v-if="dailyDigestResult.ok" class="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                <AlertCircle v-else class="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span class="leading-relaxed">{{ dailyDigestResult.message }}</span>
+              </div>
             </div>
           </div>
 
