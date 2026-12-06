@@ -13,7 +13,6 @@ import {
   KeyRound,
   LogOut,
   ExternalLink,
-  HeartHandshake,
   ArrowRight,
 } from 'lucide-vue-next';
 import { useAuthStore } from '@/stores/auth';
@@ -61,6 +60,12 @@ const navItems = [
     to: '/admin/submissions',
     label: '全量客户与提成',
     icon: ClipboardList,
+    isStorage: false,
+  },
+  {
+    to: '/admin/audit',
+    label: '安全审计中心',
+    icon: ShieldAlert,
     isStorage: false,
   },
   {
@@ -133,14 +138,14 @@ onMounted(async () => {
     >
       <!-- Brand Header -->
       <div class="h-16 px-5 flex items-center gap-3 border-b border-slate-800/80">
-        <div
-          class="w-9 h-9 rounded-xl bg-rose-600 text-white flex items-center justify-center shadow-sm shadow-rose-900/40 shrink-0"
-        >
-          <HeartHandshake class="w-5 h-5" />
-        </div>
+        <img
+          src="/logo.png"
+          :alt="authStore.orgName"
+          class="w-9 h-9 rounded-xl object-cover ring-1 ring-white/15 shrink-0"
+        />
         <div class="min-w-0">
           <div class="text-sm font-semibold text-white truncate">
-            {{ authStore.orgName || '良缘婚恋工作室' }}
+            {{ authStore.orgName || '非诚勿扰婚恋' }}
           </div>
           <div class="text-[11px] text-slate-400 tracking-wide">总管理员控制台</div>
         </div>
@@ -284,14 +289,14 @@ onMounted(async () => {
         >
           <div class="h-16 px-4 flex items-center justify-between border-b border-slate-800">
             <div class="flex items-center gap-2.5 min-w-0">
-              <div
-                class="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0"
-              >
-                <HeartHandshake class="w-4 h-4" />
-              </div>
+              <img
+                src="/logo.png"
+                :alt="authStore.orgName"
+                class="w-9 h-9 rounded-xl object-cover ring-1 ring-white/15 shrink-0"
+              />
               <div class="min-w-0">
                 <div class="text-sm font-semibold text-white truncate">
-                  {{ authStore.orgName || '良缘婚恋工作室' }}
+                  {{ authStore.orgName || '非诚勿扰婚恋' }}
                 </div>
                 <div class="text-[11px] text-slate-400">总管理员控制台</div>
               </div>
@@ -398,6 +403,11 @@ onMounted(async () => {
           >
             <Menu class="w-5 h-5" />
           </button>
+          <img
+            src="/logo.png"
+            :alt="authStore.orgName"
+            class="w-7 h-7 rounded-lg object-cover ring-1 ring-slate-200 shrink-0"
+          />
           <span class="font-semibold text-slate-900 text-sm truncate">{{ currentPageTitle }}</span>
         </div>
 

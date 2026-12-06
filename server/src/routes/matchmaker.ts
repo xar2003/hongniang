@@ -1,8 +1,18 @@
 import type { FastifyInstance } from 'fastify';
 import type { AppContext } from '../context.js';
+import { fenToYuan } from '../db/mappers.js';
+import {
+  createSubmissionFollowup,
+  deleteSubmissionPhoto,
+  listSubmissionFollowups,
+  parseSubmissionIdParam,
+  updateSubmissionProfile,
+  uploadSubmissionPhoto,
+} from '../db/profileEdit.js';
 import { getSystemSettings } from '../db/settings.js';
 import {
   getSubmissionDetailById,
+  getTodayRevealCount,
   MATCHMAKER_ALLOWED_STATUSES,
   querySubmissionsPaginated,
 } from '../db/submissions.js';
@@ -38,7 +48,11 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
            SUM(CASE WHEN status = 'verified' THEN 1 ELSE 0 END) AS verified_count,
            SUM(CASE WHEN status = 'deal' THEN 1 ELSE 0 END) AS deal_count,
            SUM(CASE WHEN status = 'settled' THEN 1 ELSE 0 END) AS settled_count,
-           SUM(CASE WHEN is_collision = 1 THEN 1 ELSE 0 END) AS collision_count
+           SUM(CASE WHEN is_collision = 1 THEN 1 ELSE 0 END) AS collision_count,
+           COALESCE(SUM(CASE WHEN status != 'invalid' THEN deal_amount_fen ELSE 0 END), 0) AS deal_amount_fen,
+           COALESCE(SUM(CASE WHEN status != 'invalid' THEN commission_amount_fen ELSE 0 END), 0) AS total_commission_fen,
+           COALESCE(SUM(CASE WHEN status = 'settled' THEN commission_amount_fen ELSE 0 END), 0) AS settled_commission_fen,
+           COALESCE(SUM(CASE WHEN status != 'settled' AND status != 'invalid' THEN commission_amount_fen ELSE 0 END), 0) AS pending_commission_fen
          FROM submissions
          WHERE owner_matchmaker_id = ?`
       )
@@ -49,7 +63,13 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
       deal_count: number | null;
       settled_count: number | null;
       collision_count: number | null;
+      deal_amount_fen: number | null;
+      total_commission_fen: number | null;
+      settled_commission_fen: number | null;
+      pending_commission_fen: number | null;
     };
+
+    const dailyRevealUsed = getTodayRevealCount(ctx.db, ownerId);
 
     const overview: MatchmakerOverview = {
       totalCount: Number(row?.total_count ?? 0),
@@ -58,6 +78,12 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
       dealCount: Number(row?.deal_count ?? 0),
       settledCount: Number(row?.settled_count ?? 0),
       collisionCount: Number(row?.collision_count ?? 0),
+      dealAmount: fenToYuan(row?.deal_amount_fen),
+      totalCommission: fenToYuan(row?.total_commission_fen),
+      settledCommission: fenToYuan(row?.settled_commission_fen),
+      pendingCommission: fenToYuan(row?.pending_commission_fen),
+      dailyRevealUsed,
+      dailyRevealLimit: settings.dailyRevealLimit,
       qrCode: String(user.qr_code),
       formUrl: `${ctx.config.publicBaseUrl}/f/${user.qr_code}`,
       orgName: settings.orgName,
@@ -116,10 +142,7 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
     { preHandler: [requireAuth] },
     async (request) => {
       const user = request.currentUser!;
-      const subId = Number.parseInt(request.params.id, 10);
-      if (!Number.isInteger(subId) || subId <= 0) {
-        throw new AppError(400, 'INVALID_ID', '无效的客户记录 ID');
-      }
+      const subId = parseSubmissionIdParam(request.params.id);
 
       const detail = getSubmissionDetailById(ctx.db, subId, false);
       if (!detail) {
@@ -138,10 +161,7 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
     { preHandler: [requireAuth] },
     async (request) => {
       const user = request.currentUser!;
-      const subId = Number.parseInt(request.params.id, 10);
-      if (!Number.isInteger(subId) || subId <= 0) {
-        throw new AppError(400, 'INVALID_ID', '无效的客户记录 ID');
-      }
+      const subId = parseSubmissionIdParam(request.params.id);
 
       const detail = getSubmissionDetailById(ctx.db, subId, false);
       if (!detail) {
@@ -151,12 +171,45 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
         throw new AppError(403, 'FORBIDDEN', '无权查看其他红娘名下客户的敏感联系方式');
       }
 
+      const settings = getSystemSettings(ctx.db, ctx.config);
+      const usedToday = getTodayRevealCount(ctx.db, Number(user.id));
+      const now = new Date().toISOString();
+
+      if (
+        user.role !== 'admin' &&
+        settings.dailyRevealLimit > 0 &&
+        usedToday >= settings.dailyRevealLimit
+      ) {
+        ctx.db
+          .prepare(
+            `INSERT INTO ownership_logs (
+               submission_id, action, from_matchmaker_id, to_matchmaker_id,
+               operator_user_id, reason, created_at
+             ) VALUES (?, 'reveal_limit_hit', NULL, NULL, ?, ?, ?)`
+          )
+          .run(
+            subId,
+            Number(user.id),
+            `红娘 ${user.display_name} 触发单日明文查看上限（当日已达 ${usedToday}/${settings.dailyRevealLimit} 次）`,
+            now
+          );
+
+        throw new AppError(
+          429,
+          'DAILY_REVEAL_LIMIT_EXCEEDED',
+          `今日查看客户明文联系方式次数已达上限（${settings.dailyRevealLimit} 次），如需继续查看请联系总管理员调整限额`,
+          {
+            used: usedToday,
+            limit: settings.dailyRevealLimit,
+          }
+        );
+      }
+
       const phone = decryptPii(String(detail.row.phone_enc), ctx.config.dataEncryptionKey);
       const idCard = detail.row.id_card_enc
         ? decryptPii(String(detail.row.id_card_enc), ctx.config.dataEncryptionKey)
         : '';
 
-      const now = new Date().toISOString();
       ctx.db
         .prepare(
           `INSERT INTO ownership_logs (
@@ -166,7 +219,12 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
         )
         .run(subId, Number(user.id), `红娘 ${user.display_name} 查看客户明文联系方式`, now);
 
-      return { phone, idCard };
+      return {
+        phone,
+        idCard,
+        dailyRevealUsed: usedToday + 1,
+        dailyRevealLimit: settings.dailyRevealLimit,
+      };
     }
   );
 
@@ -175,10 +233,7 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
     { preHandler: [requireAuth] },
     async (request) => {
       const user = request.currentUser!;
-      const subId = Number.parseInt(request.params.id, 10);
-      if (!Number.isInteger(subId) || subId <= 0) {
-        throw new AppError(400, 'INVALID_ID', '无效的客户记录 ID');
-      }
+      const subId = parseSubmissionIdParam(request.params.id);
 
       const detail = getSubmissionDetailById(ctx.db, subId, false);
       if (!detail) {
@@ -224,6 +279,69 @@ export function registerMatchmakerRoutes(app: FastifyInstance, ctx: AppContext):
 
       const updated = getSubmissionDetailById(ctx.db, subId, false)!;
       return { ok: true, item: updated.item };
+    }
+  );
+
+  // V1.1: Profile secondary edit (strictly own submissions)
+  app.put<{ Params: { id: string } }>(
+    '/api/matchmaker/submissions/:id/profile',
+    { preHandler: [requireAuth] },
+    async (request) => {
+      const user = request.currentUser!;
+      const subId = parseSubmissionIdParam(request.params.id);
+      const body = (request.body ?? {}) as Record<string, unknown>;
+      const item = updateSubmissionProfile(ctx, subId, user, body, {
+        requireOwnership: true,
+        includeOwnershipLogs: false,
+      });
+      return { ok: true, item };
+    }
+  );
+
+  // V1.1: Authenticated photo upload & delete (strictly own submissions)
+  app.post<{ Params: { id: string } }>(
+    '/api/matchmaker/submissions/:id/photos',
+    { preHandler: [requireAuth] },
+    async (request, reply) => {
+      const user = request.currentUser!;
+      const subId = parseSubmissionIdParam(request.params.id);
+      const photo = await uploadSubmissionPhoto(ctx, request, subId, user, true);
+      return reply.code(201).send({ ok: true, photo });
+    }
+  );
+
+  app.delete<{ Params: { id: string; photoId: string } }>(
+    '/api/matchmaker/submissions/:id/photos/:photoId',
+    { preHandler: [requireAuth] },
+    async (request) => {
+      const user = request.currentUser!;
+      const subId = parseSubmissionIdParam(request.params.id);
+      deleteSubmissionPhoto(ctx, subId, request.params.photoId, user, true);
+      return { ok: true };
+    }
+  );
+
+  // V1.1: Follow-up timeline (strictly own submissions)
+  app.get<{ Params: { id: string } }>(
+    '/api/matchmaker/submissions/:id/followups',
+    { preHandler: [requireAuth] },
+    async (request) => {
+      const user = request.currentUser!;
+      const subId = parseSubmissionIdParam(request.params.id);
+      const items = listSubmissionFollowups(ctx, subId, user, true);
+      return { items };
+    }
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/matchmaker/submissions/:id/followups',
+    { preHandler: [requireAuth] },
+    async (request, reply) => {
+      const user = request.currentUser!;
+      const subId = parseSubmissionIdParam(request.params.id);
+      const body = (request.body ?? {}) as Record<string, unknown>;
+      const item = createSubmissionFollowup(ctx, subId, user, body, true);
+      return reply.code(201).send({ ok: true, item });
     }
   );
 }

@@ -1,13 +1,27 @@
 import type {
+  AuditAction,
+  AuditLogItem,
   AuthUser,
   ExtraAnswerItem,
-  OwnershipAction,
+  FollowupItem,
+  FollowupRow,
   OwnershipLogItem,
   SubmissionItem,
   SubmissionPhotoMeta,
   SubmissionRow,
+  UserRole,
   UserRow,
 } from '../types.js';
+
+export function yuanToFen(yuan: number): number {
+  return Math.round(yuan * 100);
+}
+
+export function fenToYuan(fen: number | null | undefined): number {
+  const n = Number(fen ?? 0);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round(n) / 100;
+}
 
 export function mapUserRowToAuthUser(row: UserRow): AuthUser {
   return {
@@ -41,11 +55,28 @@ export function parseExtraAnswers(rawJson: string | null | undefined): ExtraAnsw
   }
 }
 
+export function parseGuestTags(rawJson: string | null | undefined): string[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((v) => String(v ?? '').trim())
+      .filter(Boolean)
+      .slice(0, 10);
+  } catch {
+    return [];
+  }
+}
+
 export function mapSubmissionRow(
   row: SubmissionRow,
   photos?: SubmissionPhotoMeta[],
   ownershipLogs?: OwnershipLogItem[]
 ): SubmissionItem {
+  const rawRate = Number(row.commission_rate ?? 0);
+  const commissionRate = Number.isFinite(rawRate) ? Math.round(rawRate * 100) / 100 : 0;
+
   const item: SubmissionItem = {
     id: Number(row.id),
     ownerMatchmakerId: Number(row.owner_matchmaker_id),
@@ -73,6 +104,17 @@ export function mapSubmissionRow(
     annualIncome: String(row.annual_income ?? ''),
     maritalStatus: String(row.marital_status ?? ''),
     city: String(row.city ?? ''),
+    housingStatus: String(row.housing_status ?? ''),
+    carStatus: String(row.car_status ?? ''),
+    guestPublicVisible: Number(row.guest_public_visible ?? 0) === 1,
+    guestNickname: String(row.guest_nickname ?? ''),
+    guestTags: parseGuestTags(row.guest_tags_json),
+    nextFollowUpAt: String(row.next_follow_up_at ?? ''),
+    dealAmount: fenToYuan(row.deal_amount_fen),
+    commissionRate,
+    commissionAmount: fenToYuan(row.commission_amount_fen),
+    settledAt: String(row.settled_at ?? ''),
+    settlementBatch: String(row.settlement_batch ?? ''),
     partnerExpectation: String(row.partner_expectation ?? ''),
     extraAnswers: parseExtraAnswers(row.extra_answers_json),
     matchmakerNote: String(row.matchmaker_note ?? ''),
@@ -122,7 +164,7 @@ export function mapOwnershipLogRow(row: {
   return {
     id: Number(row.id),
     submissionId: row.submission_id !== null && row.submission_id !== undefined ? Number(row.submission_id) : null,
-    action: String(row.action) as OwnershipAction,
+    action: String(row.action) as AuditAction,
     fromMatchmakerId:
       row.from_matchmaker_id !== null && row.from_matchmaker_id !== undefined
         ? Number(row.from_matchmaker_id)
@@ -139,6 +181,45 @@ export function mapOwnershipLogRow(row: {
         : null,
     operatorName: row.operator_display_name ? String(row.operator_display_name) : undefined,
     reason: String(row.reason ?? ''),
+    createdAt: String(row.created_at),
+  };
+}
+
+export function mapAuditLogRow(row: {
+  id: number;
+  submission_id: number | null;
+  action: string;
+  from_matchmaker_id: number | null;
+  from_display_name?: string | null;
+  to_matchmaker_id: number | null;
+  to_display_name?: string | null;
+  operator_user_id: number | null;
+  operator_display_name?: string | null;
+  operator_role?: string | null;
+  submission_full_name?: string | null;
+  reason: string;
+  created_at: string;
+}): AuditLogItem {
+  return {
+    ...mapOwnershipLogRow(row),
+    submissionFullName: row.submission_full_name ? String(row.submission_full_name) : undefined,
+    operatorRole:
+      row.operator_role === 'admin' || row.operator_role === 'matchmaker'
+        ? (row.operator_role as UserRole)
+        : null,
+  };
+}
+
+export function mapFollowupRow(row: FollowupRow): FollowupItem {
+  return {
+    id: Number(row.id),
+    submissionId: Number(row.submission_id),
+    operatorUserId: Number(row.operator_user_id),
+    operatorName: String(row.operator_name ?? ''),
+    operatorRole: row.operator_role === 'admin' ? 'admin' : 'matchmaker',
+    category: row.category,
+    content: String(row.content ?? ''),
+    nextFollowUpAt: String(row.next_follow_up_at ?? ''),
     createdAt: String(row.created_at),
   };
 }

@@ -5,7 +5,7 @@ import { apiGet, apiPost, getStoredToken, setStoredToken } from '@/api/client';
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<AuthUser | null>(null);
-  const orgName = ref<string>('良缘婚恋工作室');
+  const orgName = ref<string>('非诚勿扰婚恋');
   const initialized = ref(false);
   const adminStorage = ref<StorageStatus | null>(null);
 

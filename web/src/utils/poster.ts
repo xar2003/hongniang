@@ -105,11 +105,30 @@ function wrapTextLines(
   return lines;
 }
 
-function createQrCanvas(url: string, size: number, darkColor: string, margin = 2): Promise<HTMLCanvasElement> {
-  return new Promise((resolve, reject) => {
-    const qrCanvas = document.createElement('canvas');
+let cachedLogoImg: HTMLImageElement | null | undefined;
+
+function loadBrandLogo(): Promise<HTMLImageElement | null> {
+  if (cachedLogoImg !== undefined) return Promise.resolve(cachedLogoImg);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      cachedLogoImg = img;
+      resolve(img);
+    };
+    img.onerror = () => {
+      cachedLogoImg = null;
+      resolve(null);
+    };
+    img.src = '/logo.png';
+  });
+}
+
+async function createQrCanvas(url: string, size: number, darkColor: string, margin = 2): Promise<HTMLCanvasElement> {
+  const qrCanvas = await new Promise<HTMLCanvasElement>((resolve, reject) => {
+    const c = document.createElement('canvas');
     QRCode.toCanvas(
-      qrCanvas,
+      c,
       url,
       {
         width: size,
@@ -121,14 +140,33 @@ function createQrCanvas(url: string, size: number, darkColor: string, margin = 2
         },
       },
       (err) => {
-        if (err) {
-          reject(err);
-        } else {
-          resolve(qrCanvas);
-        }
+        if (err) reject(err);
+        else resolve(c);
       }
     );
   });
+
+  // Overlay crisp center brand emblem (~18% width, safely within 30% ECC H threshold)
+  const logoImg = await loadBrandLogo();
+  if (logoImg) {
+    const qCtx = qrCanvas.getContext('2d');
+    if (qCtx) {
+      const boxSize = Math.round(size * 0.2);
+      const pad = Math.max(4, Math.round(size * 0.012));
+      const bx = Math.round((size - boxSize) / 2);
+      const by = Math.round((size - boxSize) / 2);
+      qCtx.save();
+      drawRoundedRect(qCtx, bx - pad, by - pad, boxSize + pad * 2, boxSize + pad * 2, 14);
+      qCtx.fillStyle = '#ffffff';
+      qCtx.fill();
+      drawRoundedRect(qCtx, bx, by, boxSize, boxSize, 10);
+      qCtx.clip();
+      qCtx.drawImage(logoImg, bx, by, boxSize, boxSize);
+      qCtx.restore();
+    }
+  }
+
+  return qrCanvas;
 }
 
 function drawQrCornerBrackets(
@@ -219,7 +257,7 @@ export async function generatePromoPosterDataUrl(opts: PromoPosterOptions): Prom
   const theme = normalizeHex(opts.themeColor, '#e11d48');
   const themeDark = adjustHex(theme, -0.28);
   const themeLight = adjustHex(theme, 0.88);
-  const orgName = (opts.orgName || '良缘婚恋工作室').trim();
+  const orgName = (opts.orgName || '非诚勿扰婚恋').trim();
   const title = (opts.title || '缘分登记表').trim();
   const subtitle = (opts.subtitle || '真实资料严格保密，专属红娘一对一为您牵线').trim();
   const matchmakerName = (opts.matchmakerName || '专属红娘').trim();

@@ -278,3 +278,207 @@ interface PublicSubmitBody {
   - `/admin/matchmakers` -> 红娘团队管理（新建/启停/重置密码）
   - `/admin/submissions` -> 全量客户管理（筛选/状态/撞单/改派/归属日志）
   - `/admin/storage` -> 40G 存储监控、ZIP 打包导出、安全清理与系统设置
+
+
+---
+
+## 6. V1.1 增量扩展契约（平滑迁移、四大运营与安全模块）
+
+> 所有数据库变更必须通过幂等迁移完成（启动时检查 `PRAGMA table_info(...)` 后按需 `ALTER TABLE` 与 `CREATE TABLE IF NOT EXISTS`），严禁破坏线上已有 SQLite 数据。
+
+### 6.1 数据库增量结构
+
+#### A. `submissions` 新增列（幂等 `ALTER TABLE`）
+- 未来嘉宾体系与资料补录扩展：
+  - `housing_status TEXT NOT NULL DEFAULT ''`（如：已购房有贷 / 已购房无贷 / 暂未购房 / 计划购房）
+  - `car_status TEXT NOT NULL DEFAULT ''`（如：已购车 / 暂未购车）
+  - `guest_public_visible INTEGER NOT NULL DEFAULT 0`（1=允许未来在嘉宾交友小程序脱敏展示，0=仅内部红娘可见）
+  - `guest_nickname TEXT NOT NULL DEFAULT ''`（未来嘉宾展示昵称，如“95年·小张”）
+  - `guest_tags_json TEXT NOT NULL DEFAULT '[]'`（JSON 字符串数组，如 `["热爱旅游","有房有车","体制内"]`，最多 10 个标签）
+  - `next_follow_up_at TEXT NOT NULL DEFAULT ''`（下次计划跟进日期 YYYY-MM-DD）
+- 提成金额精确核算（统一按 **分/整数** 存库防浮点精度误差，接口层按元小数两位或整数分清晰约定；**本契约接口层统一使用 `元` 数值（保留两位小数，数据库内部存 `*_fen INTEGER`）**）：
+  - `deal_amount_fen INTEGER NOT NULL DEFAULT 0`（成交合同金额，单位：分）
+  - `commission_rate REAL NOT NULL DEFAULT 0`（提成比例百分比，如 `15` 代表 `15%`，0~100）
+  - `commission_amount_fen INTEGER NOT NULL DEFAULT 0`（应发提成金额，单位：分；可由成交额×比例自动计算或管理员手填固定额）
+  - `settled_at TEXT NOT NULL DEFAULT ''`（提成结算打款时间 ISO）
+  - `settlement_batch TEXT NOT NULL DEFAULT ''`（结算批次/单号，如 `2026-12月结`）
+
+#### B. 新表 `submission_followups`（带时间戳的跟进记录时间线）
+```sql
+CREATE TABLE IF NOT EXISTS submission_followups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+  operator_user_id INTEGER NOT NULL REFERENCES users(id),
+  category TEXT NOT NULL DEFAULT 'contact' CHECK(category IN ('contact','verify','match','meetup','deal','other')),
+  content TEXT NOT NULL,
+  next_follow_up_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_followups_submission ON submission_followups(submission_id, created_at DESC);
+```
+
+#### C. `system_settings` 新增配置键
+- `webhook_enabled`: `'0' | '1'`（默认 `'0'`）
+- `webhook_type`: `'wecom' | 'dingtalk' | 'feishu' | 'custom'`（默认 `'wecom'`）
+- `webhook_url`: string（默认 `''`）
+- `webhook_notify_collision`: `'0' | '1'`（撞单重复提交是否同样发送提醒，默认 `'1'`）
+- `daily_reveal_limit`: string 整数（红娘单日查看客户明文上限，默认 `'30'`，`0` 表示不限制；管理员不受此限）
+
+#### D. `ownership_logs` 扩展审计动作 (`action`)
+已有：`'initial_bind' | 'collision_locked' | 'expired_rebind' | 'admin_reassign' | 'reveal_pii' | 'cleanup_archive'`
+新增：
+- `'edit_profile'`：红娘或管理员补录/修改客户档案
+- `'update_commission'`：管理员修改成交额/提成金额/结算批次
+- `'export_data'`：管理员导出客户 ZIP 或财务提成对账 Excel
+- `'reveal_limit_hit'`：红娘触发单日明文查看次数上限（防飞单高危安全告警）
+
+---
+
+### 6.2 V1.1 API 端点清单
+
+#### 1. 客户资料二次补录 & 补传生活照
+- `PUT /api/matchmaker/submissions/:id/profile`（登录，仅限 `owner_matchmaker_id === currentUser.id`）
+- `PUT /api/admin/submissions/:id/profile`（`admin` 可编辑任意客户）
+- Request Body（均为可选更新字段，传入的字段执行与扫码提交同等强度的粗判校验）：
+  ```ts
+  interface ProfileEditPayload {
+    fullName?: string;
+    gender?: 'male' | 'female';
+    birthYear?: number | null;
+    birthDate?: string;
+    phone?: string;            // 可选；若修改则重新校验 11 位号段、AES 加密、脱敏与 HMAC
+    wechat?: string;
+    idCard?: string;           // 可选；若非空则强制 GB 11643-1999 校验并更新密文/脱敏/省份；传空字符串不清空除非 clearIdCard=true
+    heightCm?: number | null;
+    weightKg?: number | null;
+    education?: string;
+    occupation?: string;
+    annualIncome?: string;
+    maritalStatus?: string;
+    city?: string;
+    housingStatus?: string;
+    carStatus?: string;
+    partnerExpectation?: string;
+    guestPublicVisible?: boolean;
+    guestNickname?: string;
+    guestTags?: string[];      // 最多 10 个标签，单标签 <= 16 字
+    nextFollowUpAt?: string;   // YYYY-MM-DD 或 ''
+  }
+  ```
+- 响应：`{ ok: true, item: SubmissionItem }`（同时写入 `ownership_logs` `action = 'edit_profile'`，记录改动字段清单）。
+
+- 补传客户生活照（鉴权上传，受 `maxPhotos` 与 95% 磁盘熔断保护）：
+  - `POST /api/matchmaker/submissions/:id/photos`（`multipart/form-data`，字段 `file`，仅限本人名下客户）
+  - `POST /api/admin/submissions/:id/photos`（`admin`）
+  - 响应：`{ ok: true, photo: SubmissionPhotoMeta }`
+- 删除单张照片：
+  - `DELETE /api/matchmaker/submissions/:id/photos/:photoId`（仅本人名下）
+  - `DELETE /api/admin/submissions/:id/photos/:photoId`（`admin`）
+  - 响应：`{ ok: true }`
+
+#### 2. 带时间戳的跟进记录时间线
+- `GET /api/matchmaker/submissions/:id/followups`（仅限本人名下）
+- `GET /api/admin/submissions/:id/followups`（`admin`）
+  - 返回：`{ items: FollowupItem[] }`（按 `createdAt DESC` 倒序）
+- `POST /api/matchmaker/submissions/:id/followups`（仅限本人名下）
+- `POST /api/admin/submissions/:id/followups`（`admin`）
+  - Body：`{ category: 'contact' | 'verify' | 'match' | 'meetup' | 'deal' | 'other', content: string (1~1000字), nextFollowUpAt?: string }`
+  - 若传了 `nextFollowUpAt`，同步更新 `submissions.next_follow_up_at`！
+  - 返回 `201`：`{ ok: true, item: FollowupItem }`
+
+#### 3. 提成金额精确核算 & 财务对账单
+- 扩展 `PATCH /api/admin/submissions/:id`（**仅管理员可更新提成财务字段**）：
+  - 新增可选 Body 字段：
+    ```ts
+    {
+      status?: SubmissionStatus;
+      adminNote?: string;
+      dealAmount?: number;        // 元（>=0，最多2位小数，内部转为分）
+      commissionRate?: number;    // 0~100（百分比）
+      commissionAmount?: number;  // 元（>=0，最多2位小数；若未传但传了 dealAmount + commissionRate 可前端计算，后端以传入值为准）
+      settlementBatch?: string;   // 结算批次/单号，<=60字
+      settledAt?: string;         // 结算时间；当 status 变为 'settled' 且未传 settledAt 时后端自动填入当前 ISO 时间
+    }
+    ```
+  - 当任一提成财务字段发生变更时，自动写入 `ownership_logs`（`action = 'update_commission'`，记录前后金额/批次）。
+- 扩展 `GET /api/admin/dashboard`：
+  - `summary` 新增：`totalDealAmount`（元）、`totalCommissionAmount`（元）、`settledCommissionAmount`（元）、`pendingCommissionAmount`（元，指 `status === 'deal'` 且未结算或 `commissionAmount > 0 && status !== 'settled' && status !== 'invalid'` 的应发待结提成）。
+  - `matchmakerStats[]` 每项新增：`dealAmount`、`totalCommission`、`settledCommission`、`pendingCommission`。
+- 扩展 `GET /api/matchmaker/overview`：
+  - 新增本人只读提成汇总：`dealAmount`、`totalCommission`、`settledCommission`、`pendingCommission`、`dailyRevealUsed`、`dailyRevealLimit`。
+- 新增财务提成对账 Excel 导出接口：
+  - `GET /api/admin/export/commissions`
+  - Query: `dateFrom=&dateTo=&ownerId=&status=`（默认导出 `deal` 与 `settled` 状态记录，若传 `status=all` 导出所有有提成/成交额记录）
+  - 返回 `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` 下载（两个 Sheet：`红娘提成汇总表` + `成交与提成明细表`），同时写入 `ownership_logs`（`action = 'export_data'`）。
+
+#### 4. 新客户提交即时通知（Webhook）
+- 扩展 `GET /api/admin/settings` 与 `PUT /api/admin/settings` 新增字段：
+  - `webhookEnabled: boolean`
+  - `webhookType: 'wecom' | 'dingtalk' | 'feishu' | 'custom'`
+  - `webhookUrl: string`
+  - `webhookNotifyCollision: boolean`
+  - `dailyRevealLimit: number`（0~5000，0=不限）
+- 新增测试发送接口：
+  - `POST /api/admin/settings/test-webhook`
+  - Body（可选覆盖当前已保存配置用于保存前测试）：`{ webhookType?: ..., webhookUrl?: ... }`
+  - 校验 URL 格式（仅允许 `http://` / `https://`，拒绝内网回环/元数据地址如 `127.0.0.1`、`localhost`、`169.254.169.254` 防 SSRF）。
+  - 同步请求目标 Webhook（超时 5 秒），返回 `{ ok: true, statusCode: number, message: string }` 或 `400/502` 可读中文错误。
+- 在 `POST /api/public/submit/:code` 成功落库后：
+  - 若 `webhookEnabled && webhookUrl`（且非撞单或 `webhookNotifyCollision === true`），**异步非阻塞**发送脱敏通知（含：机构名、客户姓名/性别/年龄/城市、脱敏手机号、归属红娘、是否撞单标记、提交时间、直达后台链接），绝不阻塞客户提交响应，失败仅记日志。
+
+#### 5. 防飞单安全审计中心 & 红娘单日查看明文上限
+- 在 `POST /api/matchmaker/submissions/:id/reveal` 中：
+  - 若 `currentUser.role !== 'admin'` 且 `settings.dailyRevealLimit > 0`：
+    - 统计当前用户当日（按北京时间 `Asia/Shanghai` 自然日 `YYYY-MM-DD`，或在 SQLite 用当日 UTC+8 起始 ISO 时间 `created_at >= todayStartIso`）在 `ownership_logs` 中 `action = 'reveal_pii'` 且 `operator_user_id = currentUser.id` 的次数（同一 `submission_id` 当日重复点查看可按次数统计或去重——为防脚本滥用按查看请求计数，但前端详情页已明文展开后不再重复请求）。
+    - 若已达到上限：写入一条 `ownership_logs`（`action = 'reveal_limit_hit'`，reason 注明当日已达上限 X 次），并返回 `429` + `code: 'DAILY_REVEAL_LIMIT_EXCEEDED'` + `{ details: { used, limit } }`！
+  - 正常查看返回 `{ phone, idCard, dailyRevealUsed, dailyRevealLimit }`。
+- 新增总管理员安全审计中心接口：
+  - `GET /api/admin/audit-logs`
+  - Query: `page=1&pageSize=30&action=&operatorId=&dateFrom=&dateTo=&keyword=`
+  - 返回：
+    ```ts
+    {
+      items: AuditLogItem[];
+      total: number;
+      page: number;
+      pageSize: number;
+      todayRevealUsage: Array<{
+        userId: number;
+        displayName: string;
+        username: string;
+        usedToday: number;
+        limit: number;
+        hitLimitToday: number;
+      }>;
+      dailyRevealLimit: number;
+    }
+    ```
+- 同时在 `GET /api/admin/export` 执行时，也自动写入 `ownership_logs`（`action = 'export_data'`）以便全量留痕！
+
+---
+
+### 6.3 共享前端组件契约（供红娘端与管理员端共用）
+
+1. `web/src/components/ProfileEditModal.vue`
+   - Props:
+     ```ts
+     {
+       open: boolean;
+       submission: SubmissionItem | null;
+       mode: 'matchmaker' | 'admin'; // 决定调用 /api/matchmaker/... 还是 /api/admin/...
+       maxPhotos?: number;           // 默认 5
+     }
+     ```
+   - Emits:
+     - `(e: 'close')`
+     - `(e: 'saved', updated: SubmissionItem)`
+2. `web/src/components/FollowupTimeline.vue`
+   - Props:
+     ```ts
+     {
+       submissionId: number;
+       mode: 'matchmaker' | 'admin';
+     }
+     ```
+   - Emits:
+     - `(e: 'added', item: FollowupItem)`

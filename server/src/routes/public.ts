@@ -10,6 +10,7 @@ import { parseFormConfig } from '../utils/formConfig.js';
 import { calculateAge, isValidCalendarDate, validateChineseIdCard } from '../utils/idcard.js';
 import { cleanupOrphanedUploads, processUploadedPhoto } from '../utils/image.js';
 import { getStorageStatus } from '../utils/storage.js';
+import { sendNewSubmissionWebhook } from '../utils/webhook.js';
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const PHONE_REGEX = /^1[3-9]\d{9}$/;
@@ -423,7 +424,7 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: AppContext): voi
     const userAgent = sanitizeText(request.headers['user-agent'], 300);
 
     // 7. 90-day Protection Period Collision Engine inside SQLite transaction
-    const submissionId = withTransaction(ctx.db, () => {
+    const submitResult = withTransaction(ctx.db, () => {
       // Verify all photo refs exist and are unbound
       const checkPhotoStmt = ctx.db.prepare(
         `SELECT id FROM submission_photos
@@ -463,6 +464,7 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: AppContext): voi
         | undefined;
 
       let ownerMatchmakerId: number;
+      let ownerMatchmakerName = String(targetMatchmaker.display_name);
       let lockedUntil: string;
       let isCollision = 0;
       let collisionNote = fallbackNote;
@@ -492,6 +494,7 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: AppContext): voi
           .prepare(`SELECT display_name FROM users WHERE id = ?`)
           .get(ownerMatchmakerId) as { display_name: string } | undefined;
         const origOwnerName = origOwner?.display_name ?? `ID:${ownerMatchmakerId}`;
+        ownerMatchmakerName = origOwnerName;
 
         // Enrich fingerprint with id_card_hash if previously absent
         if ((!existingFp.id_card_hash || existingFp.id_card_hash === '') && idCardHash !== '') {
@@ -665,12 +668,52 @@ export function registerPublicRoutes(app: FastifyInstance, ctx: AppContext): voi
         bindPhotoStmt.run(newSubId, i, photoRefs[i].photoId, photoRefs[i].uploadToken);
       }
 
-      return newSubId;
+      return {
+        submissionId: newSubId,
+        ownerMatchmakerName,
+        isCollision: isCollision === 1,
+        collisionNote,
+        createdAt: nowIso,
+      };
     });
+
+    // Fire asynchronous non-blocking Webhook notification if configured
+    if (
+      settings.webhookEnabled &&
+      settings.webhookUrl &&
+      (!submitResult.isCollision || settings.webhookNotifyCollision)
+    ) {
+      void sendNewSubmissionWebhook(
+        {
+          webhookType: settings.webhookType,
+          webhookUrl: settings.webhookUrl,
+          allowTestLoopback: ctx.config.nodeEnv === 'test',
+        },
+        {
+          orgName: settings.orgName,
+          submissionId: submitResult.submissionId,
+          fullName,
+          gender,
+          age,
+          city,
+          phoneMasked,
+          ownerMatchmakerName: submitResult.ownerMatchmakerName,
+          isCollision: submitResult.isCollision,
+          collisionNote: submitResult.collisionNote,
+          createdAt: submitResult.createdAt,
+          adminUrl: `${ctx.config.publicBaseUrl}/admin/submissions`,
+        }
+      ).catch((err) => {
+        app.log.warn(
+          { err, submissionId: submitResult.submissionId },
+          'Failed to deliver new submission webhook'
+        );
+      });
+    }
 
     const response: PublicSubmitResponse = {
       ok: true,
-      submissionId,
+      submissionId: submitResult.submissionId,
       matchmakerName: String(targetMatchmaker.display_name),
       contactWechat: targetFormConfig.contactWechat,
       message: '您的资料已加密提交成功，红娘老师将尽快与您联系！',

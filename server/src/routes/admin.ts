@@ -6,24 +6,44 @@ import ExcelJS from 'exceljs';
 import type { FastifyInstance } from 'fastify';
 import type { AppContext } from '../context.js';
 import { generateUniqueQrCode, withTransaction } from '../db/index.js';
-import { mapUserRowToAuthUser, parseExtraAnswers } from '../db/mappers.js';
+import {
+  fenToYuan,
+  mapAuditLogRow,
+  mapUserRowToAuthUser,
+  parseExtraAnswers,
+  yuanToFen,
+} from '../db/mappers.js';
+import {
+  createSubmissionFollowup,
+  deleteSubmissionPhoto,
+  listSubmissionFollowups,
+  parseSubmissionIdParam,
+  updateSubmissionProfile,
+  uploadSubmissionPhoto,
+} from '../db/profileEdit.js';
 import { getSystemSettings, updateSystemSettings } from '../db/settings.js';
 import {
+  getShanghaiTodayStartIso,
   getSubmissionDetailById,
   normalizeDateEnd,
   normalizeDateStart,
   querySubmissionsPaginated,
+  VALID_AUDIT_ACTIONS,
   VALID_STATUSES,
 } from '../db/submissions.js';
 import { createRequireAdmin } from '../middleware/auth.js';
 import type {
   AdminDashboardResponse,
+  AuditAction,
+  AuditLogsResponse,
   MatchmakerAdminItem,
   MatchmakerStat,
   SubmissionRow,
   SubmissionStatus,
   SystemSettings,
+  TodayRevealUsageItem,
   UserRow,
+  WebhookType,
 } from '../types.js';
 import {
   decryptPii,
@@ -35,6 +55,11 @@ import { AppError } from '../utils/errors.js';
 import { getDefaultFormConfig } from '../utils/formConfig.js';
 import { resolveUploadPath, safeUnlinkFile } from '../utils/image.js';
 import { getStorageStatus } from '../utils/storage.js';
+import {
+  buildTestWebhookBody,
+  postWebhookJson,
+  VALID_WEBHOOK_TYPES,
+} from '../utils/webhook.js';
 
 const USERNAME_REGEX = /^[a-zA-Z0-9_.-]{3,32}$/;
 const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -104,7 +129,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
            SUM(CASE WHEN status = 'verified' THEN 1 ELSE 0 END) AS verified_count,
            SUM(CASE WHEN status = 'deal' THEN 1 ELSE 0 END) AS deal_count,
            SUM(CASE WHEN status = 'settled' THEN 1 ELSE 0 END) AS settled_count,
-           SUM(CASE WHEN is_collision = 1 THEN 1 ELSE 0 END) AS collision_count
+           SUM(CASE WHEN is_collision = 1 THEN 1 ELSE 0 END) AS collision_count,
+           COALESCE(SUM(CASE WHEN status != 'invalid' THEN deal_amount_fen ELSE 0 END), 0) AS total_deal_fen,
+           COALESCE(SUM(CASE WHEN status != 'invalid' THEN commission_amount_fen ELSE 0 END), 0) AS total_commission_fen,
+           COALESCE(SUM(CASE WHEN status = 'settled' THEN commission_amount_fen ELSE 0 END), 0) AS settled_commission_fen,
+           COALESCE(SUM(CASE WHEN status != 'settled' AND status != 'invalid' THEN commission_amount_fen ELSE 0 END), 0) AS pending_commission_fen
          FROM submissions
          ${periodWhere}`
       )
@@ -114,6 +143,10 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
       deal_count: number | null;
       settled_count: number | null;
       collision_count: number | null;
+      total_deal_fen: number | null;
+      total_commission_fen: number | null;
+      settled_commission_fen: number | null;
+      pending_commission_fen: number | null;
     };
 
     const mmCountRow = ctx.db
@@ -151,7 +184,11 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
            SUM(CASE WHEN s.status = 'deal' THEN 1 ELSE 0 END) AS deal_count,
            SUM(CASE WHEN s.status = 'settled' THEN 1 ELSE 0 END) AS settled_count,
            SUM(CASE WHEN s.status = 'invalid' THEN 1 ELSE 0 END) AS invalid_count,
-           SUM(CASE WHEN s.is_collision = 1 THEN 1 ELSE 0 END) AS collision_count
+           SUM(CASE WHEN s.is_collision = 1 THEN 1 ELSE 0 END) AS collision_count,
+           COALESCE(SUM(CASE WHEN s.id IS NOT NULL AND s.status != 'invalid' THEN s.deal_amount_fen ELSE 0 END), 0) AS deal_amount_fen,
+           COALESCE(SUM(CASE WHEN s.id IS NOT NULL AND s.status != 'invalid' THEN s.commission_amount_fen ELSE 0 END), 0) AS total_commission_fen,
+           COALESCE(SUM(CASE WHEN s.status = 'settled' THEN s.commission_amount_fen ELSE 0 END), 0) AS settled_commission_fen,
+           COALESCE(SUM(CASE WHEN s.id IS NOT NULL AND s.status != 'settled' AND s.status != 'invalid' THEN s.commission_amount_fen ELSE 0 END), 0) AS pending_commission_fen
          FROM users u
          LEFT JOIN submissions s ON ${joinConds.join(' AND ')}
          GROUP BY u.id
@@ -173,6 +210,10 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
       settled_count: number | null;
       invalid_count: number | null;
       collision_count: number | null;
+      deal_amount_fen: number | null;
+      total_commission_fen: number | null;
+      settled_commission_fen: number | null;
+      pending_commission_fen: number | null;
     }>;
 
     const matchmakerStats: MatchmakerStat[] = statRows.map((r) => ({
@@ -187,6 +228,10 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
       settledCount: Number(r.settled_count ?? 0),
       invalidCount: Number(r.invalid_count ?? 0),
       collisionCount: Number(r.collision_count ?? 0),
+      dealAmount: fenToYuan(r.deal_amount_fen),
+      totalCommission: fenToYuan(r.total_commission_fen),
+      settledCommission: fenToYuan(r.settled_commission_fen),
+      pendingCommission: fenToYuan(r.pending_commission_fen),
     }));
 
     const settings = getSystemSettings(ctx.db, ctx.config);
@@ -202,6 +247,10 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
         collisionCount: Number(periodAgg?.collision_count ?? 0),
         activeMatchmakers: Number(mmCountRow?.active_mm ?? 0),
         totalMatchmakers: Number(mmCountRow?.total_mm ?? 0),
+        totalDealAmount: fenToYuan(periodAgg?.total_deal_fen),
+        totalCommissionAmount: fenToYuan(periodAgg?.total_commission_fen),
+        settledCommissionAmount: fenToYuan(periodAgg?.settled_commission_fen),
+        pendingCommissionAmount: fenToYuan(periodAgg?.pending_commission_fen),
       },
       matchmakerStats,
       storage,
@@ -502,10 +551,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
     '/api/admin/submissions/:id',
     { preHandler: [requireAdmin] },
     async (request) => {
-      const subId = Number.parseInt(request.params.id, 10);
-      if (!Number.isInteger(subId) || subId <= 0) {
-        throw new AppError(400, 'INVALID_ID', '无效的客户记录 ID');
-      }
+      const subId = parseSubmissionIdParam(request.params.id);
 
       const detail = getSubmissionDetailById(ctx.db, subId, false);
       if (!detail) {
@@ -531,17 +577,188 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
         nextAdminNote = body.adminNote.trim().slice(0, 1000);
       }
 
+      // V1.1 Commission accounting fields (admin only)
+      const oldDealAmountFen = Number(detail.row.deal_amount_fen ?? 0);
+      const oldCommissionRate = Number(detail.row.commission_rate ?? 0);
+      const oldCommissionAmountFen = Number(detail.row.commission_amount_fen ?? 0);
+      const oldSettlementBatch = String(detail.row.settlement_batch ?? '');
+      const oldSettledAt = String(detail.row.settled_at ?? '');
+
+      let nextDealAmountFen = oldDealAmountFen;
+      if (body.dealAmount !== undefined) {
+        const val = Number(body.dealAmount);
+        if (!Number.isFinite(val) || val < 0 || val > 100_000_000) {
+          throw new AppError(400, 'INVALID_COMMISSION_FIELD', '成交金额须为 ≥ 0 的有效数值');
+        }
+        nextDealAmountFen = yuanToFen(val);
+      }
+
+      let nextCommissionRate = oldCommissionRate;
+      if (body.commissionRate !== undefined) {
+        const val = Number(body.commissionRate);
+        if (!Number.isFinite(val) || val < 0 || val > 100) {
+          throw new AppError(400, 'INVALID_COMMISSION_FIELD', '提成比例须在 0~100% 之间');
+        }
+        nextCommissionRate = Math.round(val * 100) / 100;
+      }
+
+      let nextCommissionAmountFen = oldCommissionAmountFen;
+      if (body.commissionAmount !== undefined) {
+        const val = Number(body.commissionAmount);
+        if (!Number.isFinite(val) || val < 0 || val > 100_000_000) {
+          throw new AppError(400, 'INVALID_COMMISSION_FIELD', '提成金额须为 ≥ 0 的有效数值');
+        }
+        nextCommissionAmountFen = yuanToFen(val);
+      }
+
+      let nextSettlementBatch = oldSettlementBatch;
+      if (body.settlementBatch !== undefined) {
+        if (typeof body.settlementBatch !== 'string') {
+          throw new AppError(400, 'INVALID_COMMISSION_FIELD', '结算批次必须为文本');
+        }
+        nextSettlementBatch = body.settlementBatch.trim().slice(0, 60);
+      }
+
       const now = new Date().toISOString();
-      ctx.db
-        .prepare(
-          `UPDATE submissions
-           SET status = ?, admin_note = ?, updated_at = ?
-           WHERE id = ?`
-        )
-        .run(nextStatus, nextAdminNote, now, subId);
+      let nextSettledAt = oldSettledAt;
+      if (body.settledAt !== undefined) {
+        if (body.settledAt === null) {
+          nextSettledAt = '';
+        } else if (typeof body.settledAt === 'string') {
+          nextSettledAt = body.settledAt.trim().slice(0, 64);
+        } else {
+          throw new AppError(400, 'INVALID_COMMISSION_FIELD', '结算时间必须为文本');
+        }
+      } else if (nextStatus === 'settled' && !oldSettledAt) {
+        nextSettledAt = now;
+      }
+
+      const commissionChanged =
+        nextDealAmountFen !== oldDealAmountFen ||
+        nextCommissionRate !== oldCommissionRate ||
+        nextCommissionAmountFen !== oldCommissionAmountFen ||
+        nextSettlementBatch !== oldSettlementBatch ||
+        nextSettledAt !== oldSettledAt;
+
+      const admin = request.currentUser!;
+
+      withTransaction(ctx.db, () => {
+        ctx.db
+          .prepare(
+            `UPDATE submissions
+             SET status = ?,
+                 admin_note = ?,
+                 deal_amount_fen = ?,
+                 commission_rate = ?,
+                 commission_amount_fen = ?,
+                 settlement_batch = ?,
+                 settled_at = ?,
+                 updated_at = ?
+             WHERE id = ?`
+          )
+          .run(
+            nextStatus,
+            nextAdminNote,
+            nextDealAmountFen,
+            nextCommissionRate,
+            nextCommissionAmountFen,
+            nextSettlementBatch,
+            nextSettledAt,
+            now,
+            subId
+          );
+
+        if (commissionChanged) {
+          const summaryParts = [
+            `成交额 ¥${fenToYuan(oldDealAmountFen)}→¥${fenToYuan(nextDealAmountFen)}`,
+            `比例 ${oldCommissionRate}%→${nextCommissionRate}%`,
+            `提成 ¥${fenToYuan(oldCommissionAmountFen)}→¥${fenToYuan(nextCommissionAmountFen)}`,
+          ];
+          if (nextSettlementBatch !== oldSettlementBatch || nextSettlementBatch) {
+            summaryParts.push(`批次 ${nextSettlementBatch || '（清空）'}`);
+          }
+          if (nextSettledAt !== oldSettledAt && nextSettledAt) {
+            summaryParts.push(`结算时间 ${nextSettledAt.slice(0, 10)}`);
+          }
+          ctx.db
+            .prepare(
+              `INSERT INTO ownership_logs (
+                 submission_id, action, from_matchmaker_id, to_matchmaker_id,
+                 operator_user_id, reason, created_at
+               ) VALUES (?, 'update_commission', NULL, NULL, ?, ?, ?)`
+            )
+            .run(
+              subId,
+              Number(admin.id),
+              `管理员 ${admin.display_name} 更新提成核算：${summaryParts.join('，')}`,
+              now
+            );
+        }
+      });
 
       const updated = getSubmissionDetailById(ctx.db, subId, true)!;
       return { ok: true, item: updated.item };
+    }
+  );
+
+  // V1.1: Admin profile edit, photo upload/delete, follow-up timeline
+  app.put<{ Params: { id: string } }>(
+    '/api/admin/submissions/:id/profile',
+    { preHandler: [requireAdmin] },
+    async (request) => {
+      const admin = request.currentUser!;
+      const subId = parseSubmissionIdParam(request.params.id);
+      const body = (request.body ?? {}) as Record<string, unknown>;
+      const item = updateSubmissionProfile(ctx, subId, admin, body, {
+        requireOwnership: false,
+        includeOwnershipLogs: true,
+      });
+      return { ok: true, item };
+    }
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/admin/submissions/:id/photos',
+    { preHandler: [requireAdmin] },
+    async (request, reply) => {
+      const admin = request.currentUser!;
+      const subId = parseSubmissionIdParam(request.params.id);
+      const photo = await uploadSubmissionPhoto(ctx, request, subId, admin, false);
+      return reply.code(201).send({ ok: true, photo });
+    }
+  );
+
+  app.delete<{ Params: { id: string; photoId: string } }>(
+    '/api/admin/submissions/:id/photos/:photoId',
+    { preHandler: [requireAdmin] },
+    async (request) => {
+      const admin = request.currentUser!;
+      const subId = parseSubmissionIdParam(request.params.id);
+      deleteSubmissionPhoto(ctx, subId, request.params.photoId, admin, false);
+      return { ok: true };
+    }
+  );
+
+  app.get<{ Params: { id: string } }>(
+    '/api/admin/submissions/:id/followups',
+    { preHandler: [requireAdmin] },
+    async (request) => {
+      const admin = request.currentUser!;
+      const subId = parseSubmissionIdParam(request.params.id);
+      const items = listSubmissionFollowups(ctx, subId, admin, false);
+      return { items };
+    }
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/api/admin/submissions/:id/followups',
+    { preHandler: [requireAdmin] },
+    async (request, reply) => {
+      const admin = request.currentUser!;
+      const subId = parseSubmissionIdParam(request.params.id);
+      const body = (request.body ?? {}) as Record<string, unknown>;
+      const item = createSubmissionFollowup(ctx, subId, admin, body, false);
+      return reply.code(201).send({ ok: true, item });
     }
   );
 
@@ -734,6 +951,12 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
       { header: '年收入', key: 'annualIncome', width: 14 },
       { header: '婚姻状况', key: 'maritalStatus', width: 12 },
       { header: '现居城市', key: 'city', width: 14 },
+      { header: '房产', key: 'housingStatus', width: 14 },
+      { header: '车辆', key: 'carStatus', width: 12 },
+      { header: '成交金额(元)', key: 'dealAmount', width: 14 },
+      { header: '提成金额(元)', key: 'commissionAmount', width: 14 },
+      { header: '结算批次', key: 'settlementBatch', width: 18 },
+      { header: '下次跟进日期', key: 'nextFollowUpAt', width: 14 },
       { header: '择偶期望', key: 'partnerExpectation', width: 32 },
       { header: '附加题问答汇总', key: 'extraAnswers', width: 36 },
       { header: '红娘备注', key: 'matchmakerNote', width: 24 },
@@ -794,6 +1017,12 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
         annualIncome: String(r.annual_income ?? ''),
         maritalStatus: String(r.marital_status ?? ''),
         city: String(r.city ?? ''),
+        housingStatus: String(r.housing_status ?? ''),
+        carStatus: String(r.car_status ?? ''),
+        dealAmount: fenToYuan(r.deal_amount_fen),
+        commissionAmount: fenToYuan(r.commission_amount_fen),
+        settlementBatch: String(r.settlement_batch ?? ''),
+        nextFollowUpAt: String(r.next_follow_up_at ?? ''),
         partnerExpectation: String(r.partner_expectation ?? ''),
         extraAnswers: extraText,
         matchmakerNote: String(r.matchmaker_note ?? ''),
@@ -804,6 +1033,21 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
 
     const xlsxArrayBuf = await workbook.xlsx.writeBuffer();
     const xlsxBuf = Buffer.from(xlsxArrayBuf);
+
+    // Audit log for data export
+    const admin = request.currentUser!;
+    ctx.db
+      .prepare(
+        `INSERT INTO ownership_logs (
+           submission_id, action, from_matchmaker_id, to_matchmaker_id,
+           operator_user_id, reason, created_at
+         ) VALUES (NULL, 'export_data', NULL, NULL, ?, ?, ?)`
+      )
+      .run(
+        Number(admin.id),
+        `导出客户档案 ZIP（共 ${rows.length} 条，${includePhotos ? '含生活照' : '仅汇总表'}）`,
+        new Date().toISOString()
+      );
 
     const archive = archiver('zip', { zlib: { level: 6 } });
     const stream = new PassThrough();
@@ -853,6 +1097,280 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
 
     return reply.send(stream);
   });
+
+  // V1.1: Financial Commission Statement Excel Export
+  app.get(
+    '/api/admin/export/commissions',
+    { preHandler: [requireAdmin] },
+    async (request, reply) => {
+      const query = (request.query ?? {}) as Record<string, string | undefined>;
+      const whereClauses: string[] = [];
+      const params: SQLInputValue[] = [];
+
+      if (query.dateFrom && query.dateFrom.trim()) {
+        whereClauses.push('s.created_at >= ?');
+        params.push(normalizeDateStart(query.dateFrom));
+      }
+      if (query.dateTo && query.dateTo.trim()) {
+        whereClauses.push('s.created_at <= ?');
+        params.push(normalizeDateEnd(query.dateTo));
+      }
+      if (query.ownerId && query.ownerId.trim()) {
+        const parsedOwner = Number.parseInt(query.ownerId, 10);
+        if (Number.isInteger(parsedOwner)) {
+          whereClauses.push('s.owner_matchmaker_id = ?');
+          params.push(parsedOwner);
+        }
+      }
+
+      const rawStatus = (query.status || '').trim();
+      if (!rawStatus) {
+        whereClauses.push(
+          `s.status != 'invalid' AND (s.status IN ('deal', 'settled') OR s.commission_amount_fen > 0 OR s.deal_amount_fen > 0)`
+        );
+      } else if (rawStatus === 'all') {
+        whereClauses.push(`s.status != 'invalid'`);
+      } else if (VALID_STATUSES.has(rawStatus as SubmissionStatus)) {
+        whereClauses.push('s.status = ?');
+        params.push(rawStatus);
+      }
+
+      const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+
+      const rows = ctx.db
+        .prepare(
+          `SELECT
+             s.*,
+             ou.display_name AS owner_display_name,
+             ou.username AS owner_username,
+             ou.is_active AS owner_is_active
+           FROM submissions s
+           LEFT JOIN users ou ON ou.id = s.owner_matchmaker_id
+           ${whereSql}
+           ORDER BY s.created_at DESC, s.id DESC`
+        )
+        .all(...params) as unknown as Array<
+        SubmissionRow & {
+          owner_username?: string;
+          owner_is_active?: number;
+        }
+      >;
+
+      const workbook = new ExcelJS.Workbook();
+      workbook.creator = '红娘信息收集与提成归属管理系统';
+      workbook.created = new Date();
+
+      // Sheet 1: 红娘提成汇总表
+      const summarySheet = workbook.addWorksheet('红娘提成汇总表', {
+        views: [{ state: 'frozen', ySplit: 1 }],
+      });
+      summarySheet.columns = [
+        { header: '红娘姓名', key: 'displayName', width: 16 },
+        { header: '账号', key: 'username', width: 18 },
+        { header: '状态', key: 'accountStatus', width: 12 },
+        { header: '成交单数', key: 'dealCount', width: 12 },
+        { header: '已结单数', key: 'settledCount', width: 12 },
+        { header: '总成交额(元)', key: 'dealAmount', width: 16 },
+        { header: '应发提成总额(元)', key: 'totalCommission', width: 18 },
+        { header: '已发提成(元)', key: 'settledCommission', width: 16 },
+        { header: '待发提成(元)', key: 'pendingCommission', width: 16 },
+      ];
+
+      const summaryHeader = summarySheet.getRow(1);
+      summaryHeader.font = { bold: true };
+      summaryHeader.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFF1F5F9' },
+      };
+
+      type SummaryBucket = {
+        ownerId: number;
+        displayName: string;
+        username: string;
+        isActive: boolean;
+        dealCount: number;
+        settledCount: number;
+        dealAmountFen: number;
+        totalCommissionFen: number;
+        settledCommissionFen: number;
+        pendingCommissionFen: number;
+      };
+
+      const buckets = new Map<number, SummaryBucket>();
+      for (const r of rows) {
+        const oid = Number(r.owner_matchmaker_id);
+        let bucket = buckets.get(oid);
+        if (!bucket) {
+          bucket = {
+            ownerId: oid,
+            displayName: String(r.owner_display_name ?? `ID:${oid}`),
+            username: String(r.owner_username ?? ''),
+            isActive: Number(r.owner_is_active ?? 1) === 1,
+            dealCount: 0,
+            settledCount: 0,
+            dealAmountFen: 0,
+            totalCommissionFen: 0,
+            settledCommissionFen: 0,
+            pendingCommissionFen: 0,
+          };
+          buckets.set(oid, bucket);
+        }
+
+        const isNonInvalid = r.status !== 'invalid';
+        const dealFen = isNonInvalid ? Number(r.deal_amount_fen ?? 0) : 0;
+        const commFen = isNonInvalid ? Number(r.commission_amount_fen ?? 0) : 0;
+
+        if (r.status === 'deal' || r.status === 'settled') {
+          bucket.dealCount += 1;
+        }
+        if (r.status === 'settled') {
+          bucket.settledCount += 1;
+          bucket.settledCommissionFen += commFen;
+        } else if (isNonInvalid) {
+          bucket.pendingCommissionFen += commFen;
+        }
+        bucket.dealAmountFen += dealFen;
+        bucket.totalCommissionFen += commFen;
+      }
+
+      const sortedBuckets = Array.from(buckets.values()).sort(
+        (a, b) =>
+          b.totalCommissionFen - a.totalCommissionFen ||
+          b.dealAmountFen - a.dealAmountFen ||
+          a.ownerId - b.ownerId
+      );
+
+      let grandDealCount = 0;
+      let grandSettledCount = 0;
+      let grandDealFen = 0;
+      let grandTotalCommFen = 0;
+      let grandSettledCommFen = 0;
+      let grandPendingCommFen = 0;
+
+      for (const b of sortedBuckets) {
+        grandDealCount += b.dealCount;
+        grandSettledCount += b.settledCount;
+        grandDealFen += b.dealAmountFen;
+        grandTotalCommFen += b.totalCommissionFen;
+        grandSettledCommFen += b.settledCommissionFen;
+        grandPendingCommFen += b.pendingCommissionFen;
+
+        summarySheet.addRow({
+          displayName: b.displayName,
+          username: b.username,
+          accountStatus: b.isActive ? '启用' : '已停用',
+          dealCount: b.dealCount,
+          settledCount: b.settledCount,
+          dealAmount: fenToYuan(b.dealAmountFen),
+          totalCommission: fenToYuan(b.totalCommissionFen),
+          settledCommission: fenToYuan(b.settledCommissionFen),
+          pendingCommission: fenToYuan(b.pendingCommissionFen),
+        });
+      }
+
+      const totalRow = summarySheet.addRow({
+        displayName: '合计',
+        username: '',
+        accountStatus: '',
+        dealCount: grandDealCount,
+        settledCount: grandSettledCount,
+        dealAmount: fenToYuan(grandDealFen),
+        totalCommission: fenToYuan(grandTotalCommFen),
+        settledCommission: fenToYuan(grandSettledCommFen),
+        pendingCommission: fenToYuan(grandPendingCommFen),
+      });
+      totalRow.font = { bold: true };
+      totalRow.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFFEF2F2' },
+      };
+
+      for (const key of ['dealAmount', 'totalCommission', 'settledCommission', 'pendingCommission']) {
+        summarySheet.getColumn(key).numFmt = '#,##0.00';
+      }
+
+      // Sheet 2: 成交与提成明细表
+      const detailSheet = workbook.addWorksheet('成交与提成明细表', {
+        views: [{ state: 'frozen', ySplit: 1 }],
+      });
+      detailSheet.columns = [
+        { header: 'ID', key: 'id', width: 10 },
+        { header: '客户姓名', key: 'fullName', width: 14 },
+        { header: '脱敏手机号', key: 'phoneMasked', width: 16 },
+        { header: '归属红娘', key: 'ownerName', width: 16 },
+        { header: '状态', key: 'status', width: 14 },
+        { header: '成交金额(元)', key: 'dealAmount', width: 16 },
+        { header: '提成比例(%)', key: 'commissionRate', width: 14 },
+        { header: '提成金额(元)', key: 'commissionAmount', width: 16 },
+        { header: '结算批次', key: 'settlementBatch', width: 20 },
+        { header: '结算时间', key: 'settledAt', width: 22 },
+        { header: '提交时间', key: 'createdAt', width: 22 },
+        { header: '管理员备注', key: 'adminNote', width: 28 },
+      ];
+
+      const detailHeader = detailSheet.getRow(1);
+      detailHeader.font = { bold: true };
+      detailHeader.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFF1F5F9' },
+      };
+
+      for (const r of rows) {
+        detailSheet.addRow({
+          id: Number(r.id),
+          fullName: String(r.full_name),
+          phoneMasked: String(r.phone_masked ?? ''),
+          ownerName: String(r.owner_display_name ?? ''),
+          status: STATUS_ZH_LABELS[r.status] ?? String(r.status),
+          dealAmount: fenToYuan(r.deal_amount_fen),
+          commissionRate: Number(r.commission_rate ?? 0),
+          commissionAmount: fenToYuan(r.commission_amount_fen),
+          settlementBatch: String(r.settlement_batch ?? ''),
+          settledAt: String(r.settled_at ?? ''),
+          createdAt: String(r.created_at),
+          adminNote: String(r.admin_note ?? ''),
+        });
+      }
+
+      detailSheet.getColumn('dealAmount').numFmt = '#,##0.00';
+      detailSheet.getColumn('commissionAmount').numFmt = '#,##0.00';
+
+      const xlsxBuf = Buffer.from(await workbook.xlsx.writeBuffer());
+
+      const admin = request.currentUser!;
+      ctx.db
+        .prepare(
+          `INSERT INTO ownership_logs (
+             submission_id, action, from_matchmaker_id, to_matchmaker_id,
+             operator_user_id, reason, created_at
+           ) VALUES (NULL, 'export_data', NULL, NULL, ?, ?, ?)`
+        )
+        .run(
+          Number(admin.id),
+          `导出财务提成对账单 Excel（共 ${rows.length} 条明细）`,
+          new Date().toISOString()
+        );
+
+      const shanghaiNow = new Date(Date.now() + 8 * 60 * 60 * 1000);
+      const yyyymmdd = `${shanghaiNow.getUTCFullYear()}${String(
+        shanghaiNow.getUTCMonth() + 1
+      ).padStart(2, '0')}${String(shanghaiNow.getUTCDate()).padStart(2, '0')}`;
+      const filename = `hongniang-commissions-${yyyymmdd}.xlsx`;
+
+      reply
+        .header(
+          'Content-Type',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        )
+        .header('Content-Disposition', `attachment; filename="${filename}"`)
+        .header('Cache-Control', 'no-store');
+
+      return reply.send(xlsxBuf);
+    }
+  );
 
   app.post('/api/admin/storage/cleanup', { preHandler: [requireAdmin] }, async (request) => {
     const body = (request.body ?? {}) as Record<string, unknown>;
@@ -983,7 +1501,7 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
     };
   });
 
-  // 5. System settings
+  // 5. System settings & Webhook testing
   app.get('/api/admin/settings', { preHandler: [requireAdmin] }, async () => {
     return getSystemSettings(ctx.db, ctx.config);
   });
@@ -991,5 +1509,190 @@ export function registerAdminRoutes(app: FastifyInstance, ctx: AppContext): void
   app.put('/api/admin/settings', { preHandler: [requireAdmin] }, async (request) => {
     const body = (request.body ?? {}) as Partial<SystemSettings>;
     return updateSystemSettings(ctx.db, ctx.config, body);
+  });
+
+  app.post(
+    '/api/admin/settings/test-webhook',
+    { preHandler: [requireAdmin] },
+    async (request) => {
+      const settings = getSystemSettings(ctx.db, ctx.config);
+      const body = (request.body ?? {}) as Record<string, unknown>;
+
+      const webhookType = (
+        body.webhookType !== undefined ? String(body.webhookType) : settings.webhookType
+      ) as WebhookType;
+      if (!VALID_WEBHOOK_TYPES.has(webhookType)) {
+        throw new AppError(
+          400,
+          'INVALID_WEBHOOK_TYPE',
+          'Webhook 类型仅支持 wecom、dingtalk、feishu 或 custom'
+        );
+      }
+
+      const webhookUrl =
+        body.webhookUrl !== undefined ? String(body.webhookUrl).trim() : settings.webhookUrl;
+
+      const testPayload = buildTestWebhookBody(
+        webhookType,
+        settings.orgName,
+        `${ctx.config.publicBaseUrl}/admin/submissions`
+      );
+
+      const { statusCode } = await postWebhookJson(
+        webhookUrl,
+        testPayload,
+        ctx.config.nodeEnv === 'test'
+      );
+
+      return {
+        ok: true,
+        statusCode,
+        message: `测试消息发送成功（目标响应 HTTP ${statusCode}）`,
+      };
+    }
+  );
+
+  // 6. V1.1: Anti-Poaching Security Audit Logs Center
+  app.get('/api/admin/audit-logs', { preHandler: [requireAdmin] }, async (request) => {
+    const query = (request.query ?? {}) as Record<string, string | undefined>;
+    const page = Math.max(1, Math.floor(Number(query.page) || 1));
+    const pageSize = Math.min(100, Math.max(1, Math.floor(Number(query.pageSize) || 30)));
+    const offset = (page - 1) * pageSize;
+
+    const whereClauses: string[] = [];
+    const params: SQLInputValue[] = [];
+
+    if (query.action && query.action.trim()) {
+      const action = query.action.trim() as AuditAction;
+      if (VALID_AUDIT_ACTIONS.has(action)) {
+        whereClauses.push('l.action = ?');
+        params.push(action);
+      } else {
+        // Non-existent action yields empty result set cleanly
+        whereClauses.push('1 = 0');
+      }
+    }
+
+    if (query.operatorId && query.operatorId.trim()) {
+      const opId = Number.parseInt(query.operatorId, 10);
+      if (Number.isInteger(opId)) {
+        whereClauses.push('l.operator_user_id = ?');
+        params.push(opId);
+      }
+    }
+
+    if (query.dateFrom && query.dateFrom.trim()) {
+      whereClauses.push('l.created_at >= ?');
+      params.push(normalizeDateStart(query.dateFrom));
+    }
+
+    if (query.dateTo && query.dateTo.trim()) {
+      whereClauses.push('l.created_at <= ?');
+      params.push(normalizeDateEnd(query.dateTo));
+    }
+
+    if (query.keyword && query.keyword.trim()) {
+      const like = `%${query.keyword.trim()}%`;
+      whereClauses.push(
+        `(l.reason LIKE ? OR opu.display_name LIKE ? OR opu.username LIKE ? OR s.full_name LIKE ? OR fu.display_name LIKE ? OR tu.display_name LIKE ?)`
+      );
+      params.push(like, like, like, like, like, like);
+    }
+
+    const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+
+    const countRow = ctx.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM ownership_logs l
+         LEFT JOIN users fu ON fu.id = l.from_matchmaker_id
+         LEFT JOIN users tu ON tu.id = l.to_matchmaker_id
+         LEFT JOIN users opu ON opu.id = l.operator_user_id
+         LEFT JOIN submissions s ON s.id = l.submission_id
+         ${whereSql}`
+      )
+      .get(...params) as { cnt: number };
+
+    const logRows = ctx.db
+      .prepare(
+        `SELECT
+           l.*,
+           fu.display_name AS from_display_name,
+           tu.display_name AS to_display_name,
+           opu.display_name AS operator_display_name,
+           opu.role AS operator_role,
+           s.full_name AS submission_full_name
+         FROM ownership_logs l
+         LEFT JOIN users fu ON fu.id = l.from_matchmaker_id
+         LEFT JOIN users tu ON tu.id = l.to_matchmaker_id
+         LEFT JOIN users opu ON opu.id = l.operator_user_id
+         LEFT JOIN submissions s ON s.id = l.submission_id
+         ${whereSql}
+         ORDER BY l.created_at DESC, l.id DESC
+         LIMIT ? OFFSET ?`
+      )
+      .all(...params, pageSize, offset) as Array<{
+      id: number;
+      submission_id: number | null;
+      action: string;
+      from_matchmaker_id: number | null;
+      from_display_name: string | null;
+      to_matchmaker_id: number | null;
+      to_display_name: string | null;
+      operator_user_id: number | null;
+      operator_display_name: string | null;
+      operator_role: string | null;
+      submission_full_name: string | null;
+      reason: string;
+      created_at: string;
+    }>;
+
+    const settings = getSystemSettings(ctx.db, ctx.config);
+    const todayStartIso = getShanghaiTodayStartIso();
+
+    const usageRows = ctx.db
+      .prepare(
+        `SELECT
+           u.id AS user_id,
+           u.display_name,
+           u.username,
+           COALESCE(SUM(CASE WHEN l.action = 'reveal_pii' THEN 1 ELSE 0 END), 0) AS used_today,
+           COALESCE(SUM(CASE WHEN l.action = 'reveal_limit_hit' THEN 1 ELSE 0 END), 0) AS hit_limit_today
+         FROM users u
+         LEFT JOIN ownership_logs l
+           ON l.operator_user_id = u.id
+          AND l.created_at >= ?
+          AND l.action IN ('reveal_pii', 'reveal_limit_hit')
+         WHERE u.role = 'matchmaker'
+         GROUP BY u.id
+         ORDER BY used_today DESC, hit_limit_today DESC, u.id ASC`
+      )
+      .all(todayStartIso) as Array<{
+      user_id: number;
+      display_name: string;
+      username: string;
+      used_today: number | null;
+      hit_limit_today: number | null;
+    }>;
+
+    const todayRevealUsage: TodayRevealUsageItem[] = usageRows.map((u) => ({
+      userId: Number(u.user_id),
+      displayName: String(u.display_name),
+      username: String(u.username),
+      usedToday: Number(u.used_today ?? 0),
+      limit: settings.dailyRevealLimit,
+      hitLimitToday: Number(u.hit_limit_today ?? 0),
+    }));
+
+    const response: AuditLogsResponse = {
+      items: logRows.map(mapAuditLogRow),
+      total: Number(countRow?.cnt ?? 0),
+      page,
+      pageSize,
+      todayRevealUsage,
+      dailyRevealLimit: settings.dailyRevealLimit,
+    };
+
+    return response;
   });
 }

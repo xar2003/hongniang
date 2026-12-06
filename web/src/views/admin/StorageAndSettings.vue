@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
+import { RouterLink } from 'vue-router';
 import {
   HardDrive,
   RefreshCw,
   Download,
   Trash2,
   ShieldCheck,
+  ShieldAlert,
   AlertTriangle,
   Settings,
   Save,
@@ -19,6 +21,10 @@ import {
   X,
   Lock,
   ArrowRight,
+  Bell,
+  Send,
+  Eye,
+  EyeOff,
 } from 'lucide-vue-next';
 import {
   apiGet,
@@ -31,11 +37,13 @@ import {
 import { useAuthStore } from '@/stores/auth';
 import {
   STATUS_LABELS,
+  WEBHOOK_TYPE_LABELS,
   type StorageStatus,
   type StorageAlertLevel,
   type SystemSettings,
   type MatchmakerAdminItem,
   type SubmissionStatus,
+  type WebhookType,
 } from '@/types';
 
 const authStore = useAuthStore();
@@ -257,29 +265,98 @@ function unwrapSettings(res: SettingsApiResponse): SystemSettings {
   return 'settings' in res && res.settings ? res.settings : (res as SystemSettings);
 }
 
+const ALL_WEBHOOK_TYPES: WebhookType[] = ['wecom', 'dingtalk', 'feishu', 'custom'];
+
+const WEBHOOK_URL_PLACEHOLDERS: Record<WebhookType, string> = {
+  wecom: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...',
+  dingtalk: 'https://oapi.dingtalk.com/robot/send?access_token=...',
+  feishu: 'https://open.feishu.cn/open-apis/bot/v2/hook/...',
+  custom: 'https://your-domain.com/hooks/new-submission',
+};
+
 const settingsLoading = ref(false);
 const settingsSaving = ref(false);
 const settingsError = ref('');
+const showWebhookUrl = ref(false);
+const testingWebhook = ref(false);
+const webhookTestResult = ref<{ ok: boolean; message: string } | null>(null);
+
 const settingsForm = ref<SystemSettings>({
-  orgName: '良缘婚恋工作室',
+  orgName: '非诚勿扰婚恋',
   protectionDays: 90,
   disabledQrPolicy: 'fallback_admin',
   maxPhotos: 5,
   storageWarnPercent: 70,
   storageCriticalPercent: 85,
   storageBlockPercent: 95,
+  webhookEnabled: false,
+  webhookType: 'wecom',
+  webhookUrl: '',
+  webhookNotifyCollision: true,
+  dailyRevealLimit: 30,
 });
+
+const currentWebhookPlaceholder = computed(
+  () => WEBHOOK_URL_PLACEHOLDERS[settingsForm.value.webhookType] || WEBHOOK_URL_PLACEHOLDERS.custom
+);
 
 async function loadSettings() {
   settingsLoading.value = true;
   settingsError.value = '';
   try {
     const res = await apiGet<SettingsApiResponse>('/api/admin/settings');
-    settingsForm.value = { ...unwrapSettings(res) };
+    const loaded = unwrapSettings(res);
+    settingsForm.value = {
+      ...settingsForm.value,
+      ...loaded,
+    };
+    showWebhookUrl.value = !loaded.webhookUrl;
   } catch (err) {
     settingsError.value = err instanceof ApiError ? err.message : '加载系统设置失败';
   } finally {
     settingsLoading.value = false;
+  }
+}
+
+async function handleTestWebhook() {
+  if (testingWebhook.value) return;
+  webhookTestResult.value = null;
+  const url = settingsForm.value.webhookUrl.trim();
+  if (!url) {
+    webhookTestResult.value = {
+      ok: false,
+      message: '请先填写 Webhook 地址后再发送测试通知',
+    };
+    return;
+  }
+  if (!/^https?:\/\//i.test(url)) {
+    webhookTestResult.value = {
+      ok: false,
+      message: 'Webhook 地址必须以 http:// 或 https:// 开头',
+    };
+    return;
+  }
+
+  testingWebhook.value = true;
+  try {
+    const res = await apiPost<{ ok: true; statusCode: number; message: string }>(
+      '/api/admin/settings/test-webhook',
+      {
+        webhookType: settingsForm.value.webhookType,
+        webhookUrl: url,
+      }
+    );
+    const msg = res.message
+      ? `测试通知发送成功 (HTTP ${res.statusCode})：${res.message}`
+      : `测试通知发送成功 (HTTP ${res.statusCode})，请在目标工作群查收测试消息`;
+    webhookTestResult.value = { ok: true, message: msg };
+    showToast('Webhook 测试通知发送成功');
+  } catch (err) {
+    const msg = err instanceof ApiError ? err.message : '测试通知发送失败，请检查地址与网络连通性';
+    webhookTestResult.value = { ok: false, message: msg };
+    showToast(msg, 'error');
+  } finally {
+    testingWebhook.value = false;
   }
 }
 
@@ -306,6 +383,19 @@ async function saveSettings() {
     settingsError.value = '三级存储告警阈值必须满足：提醒 < 严重预警 < 熔断阈值（且在 10% ~ 99% 之间）';
     return;
   }
+  if (!Number.isInteger(s.dailyRevealLimit) || s.dailyRevealLimit < 0 || s.dailyRevealLimit > 5000) {
+    settingsError.value = '红娘单日查看客户明文上限须为 0 ~ 5000 之间的整数（0 表示不限制）';
+    return;
+  }
+  const trimmedWebhookUrl = s.webhookUrl.trim();
+  if (s.webhookEnabled && !trimmedWebhookUrl) {
+    settingsError.value = '启用 Webhook 即时通知时，必须填写 Webhook 地址';
+    return;
+  }
+  if (trimmedWebhookUrl && !/^https?:\/\//i.test(trimmedWebhookUrl)) {
+    settingsError.value = 'Webhook 地址必须以 http:// 或 https:// 开头';
+    return;
+  }
 
   settingsSaving.value = true;
   try {
@@ -317,11 +407,19 @@ async function saveSettings() {
       storageWarnPercent: s.storageWarnPercent,
       storageCriticalPercent: s.storageCriticalPercent,
       storageBlockPercent: s.storageBlockPercent,
+      dailyRevealLimit: s.dailyRevealLimit,
+      webhookEnabled: s.webhookEnabled,
+      webhookType: s.webhookType,
+      webhookUrl: trimmedWebhookUrl,
+      webhookNotifyCollision: s.webhookNotifyCollision,
     });
     const updated = unwrapSettings(res);
-    settingsForm.value = { ...updated };
+    settingsForm.value = {
+      ...settingsForm.value,
+      ...updated,
+    };
     authStore.orgName = updated.orgName;
-    showToast('系统业务与告警设置已保存生效');
+    showToast('系统业务、安全与通知设置已保存生效');
     await Promise.all([authStore.refreshAdminStorage(), loadStorage()]);
   } catch (err) {
     settingsError.value = err instanceof ApiError ? err.message : '保存系统设置失败';
@@ -867,7 +965,7 @@ onMounted(() => {
         <div>
           <h2 class="text-base font-semibold text-slate-900">三、系统业务规则与告警设置</h2>
           <p class="text-xs text-slate-500 mt-0.5">
-            修改机构名称、防撞单保护期天数、离职红娘旧码处理策略与三级磁盘预警线
+            修改机构名称、保护期天数、三级磁盘预警线、防飞单查看上限与群机器人即时通知
           </p>
         </div>
       </div>
@@ -888,6 +986,7 @@ onMounted(() => {
                 type="text"
                 required
                 maxlength="40"
+                placeholder="非诚勿扰婚恋"
                 class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
               />
               <p class="text-[11px] text-slate-400 mt-1">展示在后台标题、红娘推广海报与公开表单页</p>
@@ -1039,6 +1138,180 @@ onMounted(() => {
                 </div>
                 <p class="text-[11px] text-slate-500 mt-1">暂停公开传图以防写满崩溃</p>
               </div>
+            </div>
+          </div>
+
+          <!-- Anti-Poaching Security Controls -->
+          <div class="rounded-2xl bg-amber-50/45 border border-amber-200/80 p-4 sm:p-5 space-y-3.5">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div class="flex items-center gap-2.5">
+                <div class="w-8 h-8 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                  <ShieldAlert class="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 class="text-sm font-semibold text-slate-900">防飞单安全控制</h3>
+                  <p class="text-xs text-slate-500 mt-0.5">
+                    限制单个红娘每日解密查看客户明文手机号/身份证次数，防范批量导出与飞单流失
+                  </p>
+                </div>
+              </div>
+
+              <RouterLink
+                to="/admin/audit"
+                class="inline-flex items-center gap-1 text-xs font-semibold text-amber-800 hover:text-rose-700 hover:underline self-start sm:self-auto"
+              >
+                查看安全审计中心
+                <ArrowRight class="w-3.5 h-3.5" />
+              </RouterLink>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">
+                  红娘单日查看客户明文上限 (次)
+                </label>
+                <div class="relative">
+                  <input
+                    v-model.number="settingsForm.dailyRevealLimit"
+                    type="number"
+                    min="0"
+                    max="5000"
+                    step="1"
+                    required
+                    class="w-full rounded-xl border border-amber-200 bg-white px-3.5 py-2.5 pr-16 text-sm tabular-nums focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                  />
+                  <span class="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs text-slate-400">
+                    次 / 日
+                  </span>
+                </div>
+                <p class="text-[11px] text-slate-500 mt-1.5 leading-relaxed">
+                  填 <strong class="text-slate-700">0</strong> 表示不限制，推荐设置为
+                  <strong class="text-slate-700">30</strong> 次。总管理员不受此上限限制；红娘触及上限时将被立即拦截并在「安全审计中心」生成红色高危告警日志。
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Instant Webhook Notification (Zero SMS Cost) -->
+          <div class="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 sm:p-5 space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div class="flex items-start sm:items-center gap-2.5">
+                <div class="w-8 h-8 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center shrink-0 mt-0.5 sm:mt-0">
+                  <Bell class="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 class="text-sm font-semibold text-slate-900">
+                    新客户提交即时通知（Webhook 群机器人，零短信费）
+                  </h3>
+                  <p class="text-xs text-slate-500 mt-0.5">
+                    新客户扫码登记成功后异步推送脱敏提醒至工作群，零短信成本且不影响客户提交速度
+                  </p>
+                </div>
+              </div>
+
+              <!-- Enable Toggle Switch -->
+              <label class="inline-flex items-center gap-2.5 cursor-pointer shrink-0 select-none">
+                <span
+                  class="text-xs font-semibold"
+                  :class="settingsForm.webhookEnabled ? 'text-emerald-700' : 'text-slate-500'"
+                >
+                  {{ settingsForm.webhookEnabled ? '已启用推送' : '未启用' }}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  :aria-checked="settingsForm.webhookEnabled"
+                  class="relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-rose-500 focus:ring-offset-1"
+                  :class="settingsForm.webhookEnabled ? 'bg-rose-600' : 'bg-slate-300'"
+                  @click="settingsForm.webhookEnabled = !settingsForm.webhookEnabled"
+                >
+                  <span
+                    class="pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow-xs transform transition"
+                    :class="settingsForm.webhookEnabled ? 'translate-x-5' : 'translate-x-0'"
+                  />
+                </button>
+              </label>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label class="block text-xs font-medium text-slate-700 mb-1">机器人类型</label>
+                <select
+                  v-model="settingsForm.webhookType"
+                  class="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm focus:border-rose-500"
+                >
+                  <option v-for="wt in ALL_WEBHOOK_TYPES" :key="wt" :value="wt">
+                    {{ WEBHOOK_TYPE_LABELS[wt] }}
+                  </option>
+                </select>
+              </div>
+
+              <div class="md:col-span-2">
+                <label class="block text-xs font-medium text-slate-700 mb-1">
+                  Webhook 回调地址
+                  <span v-if="settingsForm.webhookEnabled" class="text-rose-500">*</span>
+                </label>
+                <div class="relative">
+                  <input
+                    v-model="settingsForm.webhookUrl"
+                    :type="showWebhookUrl ? 'text' : 'password'"
+                    autocomplete="off"
+                    :placeholder="currentWebhookPlaceholder"
+                    class="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 pr-11 text-sm font-mono focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                  />
+                  <button
+                    type="button"
+                    class="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+                    :title="showWebhookUrl ? '隐藏 Webhook 地址' : '显示 Webhook 地址'"
+                    @click="showWebhookUrl = !showWebhookUrl"
+                  >
+                    <EyeOff v-if="showWebhookUrl" class="w-4 h-4" />
+                    <Eye v-else class="w-4 h-4" />
+                  </button>
+                </div>
+                <p class="text-[11px] text-slate-400 mt-1">
+                  仅支持 http:// 或 https:// 公网群机器人地址；推送内容仅含脱敏手机号，不泄露敏感原文
+                </p>
+              </div>
+            </div>
+
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+              <label class="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  v-model="settingsForm.webhookNotifyCollision"
+                  type="checkbox"
+                  class="rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+                />
+                <span>
+                  <strong>撞单重复提交时也发送通知</strong>
+                  <span class="text-slate-500">（取消勾选则仅推送首次登记的新客户）</span>
+                </span>
+              </label>
+
+              <button
+                type="button"
+                :disabled="testingWebhook"
+                class="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 disabled:opacity-50 text-slate-800 text-xs font-semibold shadow-2xs transition shrink-0"
+                @click="handleTestWebhook"
+              >
+                <Loader2 v-if="testingWebhook" class="w-3.5 h-3.5 animate-spin" />
+                <Send v-else class="w-3.5 h-3.5 text-sky-600" />
+                {{ testingWebhook ? '正在发送测试...' : '发送测试通知' }}
+              </button>
+            </div>
+
+            <div
+              v-if="webhookTestResult"
+              class="rounded-xl px-3.5 py-2.5 text-xs flex items-start gap-2 border"
+              :class="
+                webhookTestResult.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-700'
+              "
+            >
+              <CheckCircle2 v-if="webhookTestResult.ok" class="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <AlertCircle v-else class="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span>{{ webhookTestResult.message }}</span>
             </div>
           </div>
 

@@ -22,6 +22,15 @@ import {
   Lock,
   Users,
   Sparkles,
+  Wallet,
+  AlertTriangle,
+  Pencil,
+  Tag,
+  Globe,
+  EyeOff,
+  Home,
+  Car,
+  Coins,
 } from 'lucide-vue-next';
 import {
   STATUS_LABELS,
@@ -29,11 +38,42 @@ import {
   type SubmissionItem,
   type SubmissionStatus,
   type PaginatedResponse,
+  type FollowupItem,
 } from '@/types';
-import { apiGet, apiPost, apiPatch, ApiError, formatDateTime } from '@/api/client';
+import {
+  apiGet,
+  apiPost,
+  apiPatch,
+  ApiError,
+  formatDateTime,
+  formatMoney,
+} from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import StatusBadge from '@/components/StatusBadge.vue';
 import PhotoLightbox from '@/components/PhotoLightbox.vue';
+import ProfileEditModal from '@/components/ProfileEditModal.vue';
+import FollowupTimeline from '@/components/FollowupTimeline.vue';
+
+interface RevealResponse {
+  phone: string;
+  idCard: string;
+  dailyRevealUsed?: number;
+  dailyRevealLimit?: number;
+}
+
+interface RevealLimitDetails {
+  used?: number;
+  limit?: number;
+}
+
+function parseRevealLimitDetails(details: unknown): RevealLimitDetails | null {
+  if (!details || typeof details !== 'object') return null;
+  const obj = details as Record<string, unknown>;
+  const used = typeof obj.used === 'number' ? obj.used : undefined;
+  const limit = typeof obj.limit === 'number' ? obj.limit : undefined;
+  if (used === undefined && limit === undefined) return null;
+  return { used, limit };
+}
 
 const authStore = useAuthStore();
 
@@ -62,8 +102,12 @@ const detailError = ref('');
 const detail = ref<SubmissionItem | null>(null);
 const revealedPii = ref<{ phone: string; idCard: string } | null>(null);
 const revealing = ref(false);
+const revealLimitAlert = ref('');
 
-// Follow-up editor inside detail drawer
+// Profile Edit Modal
+const profileEditOpen = ref(false);
+
+// Follow-up status & note editor inside detail drawer
 const editStatus = ref<SubmissionStatus>('new');
 const editNote = ref('');
 const savingFollowup = ref(false);
@@ -90,6 +134,61 @@ const MATCHMAKER_EDITABLE_STATUSES: Array<{ value: SubmissionStatus; label: stri
 ];
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)));
+
+const todayStr = computed(() => {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+});
+
+type FollowUpUrgency = 'overdue' | 'today' | 'upcoming';
+
+function getFollowUpBadge(dateStr: string | undefined | null): {
+  urgency: FollowUpUrgency;
+  label: string;
+  classes: string;
+} | null {
+  const v = (dateStr || '').trim();
+  if (!v) return null;
+  if (v < todayStr.value) {
+    return {
+      urgency: 'overdue',
+      label: `跟进逾期 ${v}`,
+      classes: 'bg-amber-50 text-amber-800 ring-amber-500/35',
+    };
+  }
+  if (v === todayStr.value) {
+    return {
+      urgency: 'today',
+      label: `今日跟进 ${v}`,
+      classes: 'bg-amber-100 text-amber-900 ring-amber-500/40 font-semibold',
+    };
+  }
+  return {
+    urgency: 'upcoming',
+    label: `跟进 ${v}`,
+    classes: 'bg-slate-50 text-slate-600 ring-slate-300/60',
+  };
+}
+
+// Daily reveal quota visual tone
+const revealQuotaTone = computed<'normal' | 'warn' | 'reached'>(() => {
+  const limit = overview.value?.dailyRevealLimit ?? 0;
+  const used = overview.value?.dailyRevealUsed ?? 0;
+  if (limit <= 0) return 'normal';
+  if (used >= limit) return 'reached';
+  if (used / limit >= 0.8 || limit - used <= 3) return 'warn';
+  return 'normal';
+});
+
+const hasCommissionInfo = computed(() => {
+  if (!detail.value) return false;
+  return (
+    detail.value.dealAmount > 0 ||
+    detail.value.commissionAmount > 0 ||
+    Boolean(detail.value.settlementBatch)
+  );
+});
 
 const kpiCards = computed(() => [
   {
@@ -188,6 +287,7 @@ async function openCustomerDetail(id: number) {
   detailError.value = '';
   detail.value = null;
   revealedPii.value = null;
+  revealLimitAlert.value = '';
   followupFeedback.value = '';
 
   try {
@@ -204,6 +304,7 @@ async function openCustomerDetail(id: number) {
 
 function closeDrawer() {
   drawerOpen.value = false;
+  profileEditOpen.value = false;
 }
 
 async function revealSensitiveInfo(): Promise<{ phone: string; idCard: string } | null> {
@@ -211,14 +312,41 @@ async function revealSensitiveInfo(): Promise<{ phone: string; idCard: string } 
   if (revealedPii.value) return revealedPii.value;
 
   revealing.value = true;
+  revealLimitAlert.value = '';
   try {
-    const data = await apiPost<{ phone: string; idCard: string }>(
+    const data = await apiPost<RevealResponse>(
       `/api/matchmaker/submissions/${detail.value.id}/reveal`
     );
-    revealedPii.value = data;
+    revealedPii.value = { phone: data.phone, idCard: data.idCard };
+
+    // Live-update daily reveal usage in overview bar
+    if (overview.value) {
+      if (typeof data.dailyRevealUsed === 'number') {
+        overview.value.dailyRevealUsed = data.dailyRevealUsed;
+      }
+      if (typeof data.dailyRevealLimit === 'number') {
+        overview.value.dailyRevealLimit = data.dailyRevealLimit;
+      }
+    }
+
     showToast('已显示完整联系方式（系统已记录查看日志）');
-    return data;
+    return revealedPii.value;
   } catch (err) {
+    if (
+      err instanceof ApiError &&
+      (err.status === 429 || err.code === 'DAILY_REVEAL_LIMIT_EXCEEDED')
+    ) {
+      const parsed = parseRevealLimitDetails(err.details);
+      if (overview.value && parsed) {
+        if (parsed.used !== undefined) overview.value.dailyRevealUsed = parsed.used;
+        if (parsed.limit !== undefined) overview.value.dailyRevealLimit = parsed.limit;
+      }
+      revealLimitAlert.value =
+        err.message ||
+        '今日查看客户明文联系方式次数已达上限，系统已触发防飞单保护并记录审计日志，请明日再试或联系管理员调整额度。';
+      showToast('今日明文查看次数已达上限');
+      return null;
+    }
     showToast(err instanceof ApiError ? err.message : '获取明文失败');
     return null;
   } finally {
@@ -320,6 +448,50 @@ async function handleSaveFollowup() {
   }
 }
 
+function handleProfileSaved(updated: SubmissionItem) {
+  if (detail.value && detail.value.id === updated.id) {
+    detail.value = {
+      ...detail.value,
+      ...updated,
+      photos: updated.photos ?? detail.value.photos,
+      extraAnswers: updated.extraAnswers ?? detail.value.extraAnswers,
+    };
+    editStatus.value = detail.value.status;
+    editNote.value = detail.value.matchmakerNote || '';
+    // Clear previously revealed PII in case phone or idCard was modified
+    revealedPii.value = null;
+  }
+
+  const idx = items.value.findIndex((it) => it.id === updated.id);
+  if (idx >= 0) {
+    items.value[idx] = {
+      ...items.value[idx],
+      ...updated,
+    };
+  }
+
+  showToast('客户档案资料已更新');
+  void fetchSubmissions();
+  void fetchOverview();
+}
+
+function handleFollowupAdded(item: FollowupItem) {
+  if (item.nextFollowUpAt && detail.value && detail.value.id === item.submissionId) {
+    detail.value = {
+      ...detail.value,
+      nextFollowUpAt: item.nextFollowUpAt,
+    };
+    const idx = items.value.findIndex((it) => it.id === item.submissionId);
+    if (idx >= 0) {
+      items.value[idx] = {
+        ...items.value[idx],
+        nextFollowUpAt: item.nextFollowUpAt,
+      };
+    }
+  }
+  showToast('已添加跟进记录');
+}
+
 function formatExtraValue(val: string | string[]): string {
   if (Array.isArray(val)) {
     return val.length ? val.join('、') : '-';
@@ -345,7 +517,7 @@ onMounted(() => {
           </h2>
         </div>
         <p class="text-xs text-slate-500 mt-1">
-          名下所有客户均受保护期归属锁定，随时跟进状态与备注，助力高转化成交。
+          名下所有客户均受保护期归属锁定，随时补录资料、沉淀跟进时间线，助力高转化成交。
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-2.5">
@@ -379,6 +551,83 @@ onMounted(() => {
             {{ loadingOverview && !overview ? '…' : card.value }}
           </span>
           <span class="w-2 h-2 rounded-full" :class="card.bg" />
+        </div>
+      </div>
+    </section>
+
+    <!-- Personal Commission Financial Overview Bar & Daily Reveal Quota -->
+    <section class="bg-white rounded-2xl shadow-xs border border-slate-100 p-4 sm:p-5 space-y-3.5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div class="flex items-center gap-2">
+          <Wallet class="w-4 h-4 text-rose-500" />
+          <h3 class="text-sm font-bold text-slate-900">个人提成财务概览</h3>
+          <span class="text-[11px] text-slate-400">由总管理员统一核算结算</span>
+        </div>
+
+        <!-- Daily Reveal Quota Indicator -->
+        <div
+          v-if="overview && overview.dailyRevealLimit > 0"
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium self-start sm:self-auto"
+          :class="
+            revealQuotaTone === 'reached'
+              ? 'bg-rose-50 border-rose-200 text-rose-700'
+              : revealQuotaTone === 'warn'
+                ? 'bg-amber-50 border-amber-200 text-amber-800'
+                : 'bg-slate-50 border-slate-200 text-slate-600'
+          "
+        >
+          <AlertTriangle
+            v-if="revealQuotaTone !== 'normal'"
+            class="w-3.5 h-3.5 shrink-0"
+            :class="revealQuotaTone === 'reached' ? 'text-rose-600' : 'text-amber-600'"
+          />
+          <Eye v-else class="w-3.5 h-3.5 shrink-0 text-slate-400" />
+          <span>
+            今日查看明文：
+            <strong class="font-semibold tabular-nums">
+              {{ overview.dailyRevealUsed }} / {{ overview.dailyRevealLimit }}
+            </strong>
+            次
+          </span>
+          <span
+            v-if="revealQuotaTone === 'reached'"
+            class="ml-0.5 rounded bg-rose-600 text-white px-1.5 py-0.5 text-[10px]"
+          >
+            已达上限
+          </span>
+          <span
+            v-else-if="revealQuotaTone === 'warn'"
+            class="ml-0.5 rounded bg-amber-500 text-white px-1.5 py-0.5 text-[10px]"
+          >
+            接近上限
+          </span>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="rounded-xl bg-slate-50/80 border border-slate-100 px-3.5 py-3">
+          <span class="text-[11px] text-slate-500 block">累计成交额</span>
+          <span class="text-base sm:text-lg font-bold text-slate-900 tabular-nums mt-1 block">
+            {{ loadingOverview && !overview ? '…' : formatMoney(overview?.dealAmount) }}
+          </span>
+        </div>
+        <div class="rounded-xl bg-rose-50/50 border border-rose-100/80 px-3.5 py-3">
+          <span class="text-[11px] text-rose-600/90 block">应发提成总额</span>
+          <span class="text-base sm:text-lg font-bold text-rose-700 tabular-nums mt-1 block">
+            {{ loadingOverview && !overview ? '…' : formatMoney(overview?.totalCommission) }}
+          </span>
+        </div>
+        <div class="rounded-xl bg-emerald-50/60 border border-emerald-100/80 px-3.5 py-3">
+          <span class="text-[11px] text-emerald-700/90 block">已结提成</span>
+          <span class="text-base sm:text-lg font-bold text-emerald-700 tabular-nums mt-1 block">
+            {{ loadingOverview && !overview ? '…' : formatMoney(overview?.settledCommission) }}
+          </span>
+        </div>
+        <div class="rounded-xl bg-amber-50/70 border border-amber-100/80 px-3.5 py-3">
+          <span class="text-[11px] text-amber-700/90 block">待结提成</span>
+          <span class="text-base sm:text-lg font-bold text-amber-700 tabular-nums mt-1 block">
+            {{ loadingOverview && !overview ? '…' : formatMoney(overview?.pendingCommission) }}
+          </span>
         </div>
       </div>
     </section>
@@ -496,7 +745,7 @@ onMounted(() => {
                 <th class="py-3 px-4 font-medium">客户信息</th>
                 <th class="py-3 px-4 font-medium">脱敏手机号</th>
                 <th class="py-3 px-4 font-medium">城市 / 学历</th>
-                <th class="py-3 px-4 font-medium">跟进状态</th>
+                <th class="py-3 px-4 font-medium">跟进状态 / 提成</th>
                 <th class="py-3 px-4 font-medium">照片</th>
                 <th class="py-3 px-4 font-medium">提交时间</th>
                 <th class="py-3 px-4 font-medium text-right">操作</th>
@@ -510,7 +759,7 @@ onMounted(() => {
                 @click="openCustomerDetail(item.id)"
               >
                 <td class="py-3.5 px-4">
-                  <div class="flex items-center gap-2">
+                  <div class="flex items-center gap-1.5 flex-wrap">
                     <span class="font-semibold text-slate-900">{{ item.fullName }}</span>
                     <span
                       class="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium"
@@ -523,8 +772,25 @@ onMounted(() => {
                       {{ item.gender === 'male' ? '男' : '女' }}
                       <template v-if="item.age"> · {{ item.age }}岁</template>
                     </span>
+                    <span
+                      v-if="item.guestPublicVisible"
+                      class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-700 ring-1 ring-inset ring-violet-200/80 text-[10px] font-medium"
+                      title="已允许未来在嘉宾交友小程序脱敏展示"
+                    >
+                      <Globe class="w-2.5 h-2.5" />
+                      嘉宾池
+                    </span>
                   </div>
-                  <p v-if="item.matchmakerNote" class="text-xs text-slate-400 mt-0.5 line-clamp-1 max-w-[200px]">
+                  <div v-if="getFollowUpBadge(item.nextFollowUpAt)" class="mt-1">
+                    <span
+                      class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] ring-1 ring-inset"
+                      :class="getFollowUpBadge(item.nextFollowUpAt)!.classes"
+                    >
+                      <Calendar class="w-3 h-3" />
+                      {{ getFollowUpBadge(item.nextFollowUpAt)!.label }}
+                    </span>
+                  </div>
+                  <p v-if="item.matchmakerNote" class="text-xs text-slate-400 mt-1 line-clamp-1 max-w-[220px]">
                     备注：{{ item.matchmakerNote }}
                   </p>
                 </td>
@@ -539,7 +805,21 @@ onMounted(() => {
                   </div>
                 </td>
                 <td class="py-3.5 px-4">
-                  <StatusBadge :status="item.status" :is-collision="item.isCollision" />
+                  <div class="flex flex-col items-start gap-1.5">
+                    <StatusBadge :status="item.status" :is-collision="item.isCollision" />
+                    <span
+                      v-if="item.commissionAmount > 0"
+                      class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ring-1 ring-inset"
+                      :class="
+                        item.status === 'settled'
+                          ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
+                          : 'bg-amber-50 text-amber-800 ring-amber-600/25'
+                      "
+                    >
+                      <Coins class="w-3 h-3" />
+                      提成 {{ formatMoney(item.commissionAmount) }}
+                    </span>
+                  </div>
                 </td>
                 <td class="py-3.5 px-4 text-xs text-slate-500">
                   <span class="inline-flex items-center gap-1">
@@ -573,7 +853,7 @@ onMounted(() => {
             @click="openCustomerDetail(item.id)"
           >
             <div class="flex items-start justify-between gap-2">
-              <div class="flex items-center gap-2 flex-wrap">
+              <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="font-bold text-slate-900 text-base">{{ item.fullName }}</span>
                 <span
                   class="px-2 py-0.5 rounded-md text-xs font-medium"
@@ -586,8 +866,42 @@ onMounted(() => {
                   {{ item.gender === 'male' ? '男' : '女' }}
                   <template v-if="item.age"> · {{ item.age }}岁</template>
                 </span>
+                <span
+                  v-if="item.guestPublicVisible"
+                  class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-violet-50 text-violet-700 ring-1 ring-inset ring-violet-200/80 text-[10px] font-medium"
+                >
+                  <Globe class="w-2.5 h-2.5" />
+                  嘉宾池
+                </span>
               </div>
               <StatusBadge :status="item.status" :is-collision="item.isCollision" />
+            </div>
+
+            <!-- Follow-up & Commission chips -->
+            <div
+              v-if="getFollowUpBadge(item.nextFollowUpAt) || item.commissionAmount > 0"
+              class="flex flex-wrap items-center gap-1.5"
+            >
+              <span
+                v-if="getFollowUpBadge(item.nextFollowUpAt)"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] ring-1 ring-inset"
+                :class="getFollowUpBadge(item.nextFollowUpAt)!.classes"
+              >
+                <Calendar class="w-3 h-3" />
+                {{ getFollowUpBadge(item.nextFollowUpAt)!.label }}
+              </span>
+              <span
+                v-if="item.commissionAmount > 0"
+                class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ring-1 ring-inset"
+                :class="
+                  item.status === 'settled'
+                    ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
+                    : 'bg-amber-50 text-amber-800 ring-amber-600/25'
+                "
+              >
+                <Coins class="w-3 h-3" />
+                提成 {{ formatMoney(item.commissionAmount) }}
+              </span>
             </div>
 
             <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
@@ -652,10 +966,10 @@ onMounted(() => {
       >
         <div class="bg-[#faf8f7] w-full max-w-xl h-full flex flex-col shadow-2xl overflow-hidden">
           <!-- Drawer Header -->
-          <div class="bg-white px-5 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
+          <div class="bg-white px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
             <div class="min-w-0">
               <div class="flex items-center gap-2 flex-wrap">
-                <h3 class="font-bold text-slate-900 text-base">
+                <h3 class="font-bold text-slate-900 text-base truncate">
                   {{ detail ? detail.fullName : '客户档案详情' }}
                 </h3>
                 <StatusBadge
@@ -668,13 +982,24 @@ onMounted(() => {
                 档案编号 #{{ detail.id }} · 提交于 {{ formatDateTime(detail.createdAt) }}
               </p>
             </div>
-            <button
-              type="button"
-              class="p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
-              @click="closeDrawer"
-            >
-              <X class="w-5 h-5" />
-            </button>
+            <div class="flex items-center gap-2 shrink-0">
+              <button
+                v-if="detail && !loadingDetail"
+                type="button"
+                class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium shadow-2xs transition"
+                @click="profileEditOpen = true"
+              >
+                <Pencil class="w-3.5 h-3.5" />
+                补录/编辑资料
+              </button>
+              <button
+                type="button"
+                class="p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition"
+                @click="closeDrawer"
+              >
+                <X class="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           <!-- Drawer Body -->
@@ -714,7 +1039,51 @@ onMounted(() => {
                 <span class="font-medium text-slate-700">{{ formatDateTime(detail.lockedUntil) }}</span>
               </div>
 
-              <!-- Sensitive Contact Card (Reveal + One-Click Copy) -->
+              <!-- Read-only Commission Accounting Card (shown when > 0 or batch exists) -->
+              <div
+                v-if="hasCommissionInfo"
+                class="bg-white rounded-2xl border border-amber-200/70 p-4 space-y-3"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5">
+                    <Coins class="w-4 h-4 text-amber-600" />
+                    <h4 class="text-sm font-semibold text-slate-900">提成核算信息</h4>
+                  </div>
+                  <span class="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500">
+                    <Lock class="w-3 h-3" /> 管理员核算（只读）
+                  </span>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                  <div class="rounded-xl bg-slate-50 p-2.5">
+                    <span class="text-slate-400 block">成交合同额</span>
+                    <span class="font-bold text-slate-900 tabular-nums mt-0.5 block">
+                      {{ formatMoney(detail.dealAmount) }}
+                    </span>
+                  </div>
+                  <div class="rounded-xl bg-amber-50/70 p-2.5">
+                    <span class="text-amber-700/80 block">
+                      应发提成
+                      <template v-if="detail.commissionRate > 0">
+                        ({{ detail.commissionRate }}%)
+                      </template>
+                    </span>
+                    <span class="font-bold text-amber-800 tabular-nums mt-0.5 block">
+                      {{ formatMoney(detail.commissionAmount) }}
+                    </span>
+                  </div>
+                  <div class="rounded-xl bg-slate-50 p-2.5 col-span-2 sm:col-span-1">
+                    <span class="text-slate-400 block">结算批次</span>
+                    <span class="font-medium text-slate-800 mt-0.5 block truncate">
+                      {{ detail.settlementBatch || (detail.status === 'settled' ? '已结算' : '待结算') }}
+                    </span>
+                  </div>
+                </div>
+                <p v-if="detail.settledAt" class="text-[11px] text-emerald-700">
+                  结算打款时间：{{ formatDateTime(detail.settledAt) }}
+                </p>
+              </div>
+
+              <!-- Sensitive Contact Card (Reveal + One-Click Copy + 429 Limit Alert) -->
               <div class="bg-white rounded-2xl border border-slate-100 p-4 space-y-3">
                 <div class="flex items-center justify-between gap-2 flex-wrap">
                   <h4 class="text-sm font-semibold text-slate-900">联系方式与身份核验</h4>
@@ -734,6 +1103,18 @@ onMounted(() => {
                     <Eye v-else class="w-3.5 h-3.5" />
                     {{ revealedPii ? '已显示完整号码' : '查看完整手机号/身份证' }}
                   </button>
+                </div>
+
+                <!-- 429 Daily Reveal Limit Warning Alert -->
+                <div
+                  v-if="revealLimitAlert"
+                  class="rounded-xl bg-amber-50 border border-amber-300 px-3.5 py-2.5 text-xs text-amber-900 flex items-start gap-2"
+                >
+                  <AlertTriangle class="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <div class="space-y-0.5">
+                    <p class="font-semibold">已触发单日明文查看次数上限</p>
+                    <p class="leading-relaxed">{{ revealLimitAlert }}</p>
+                  </div>
                 </div>
 
                 <div class="space-y-2.5 text-sm">
@@ -792,7 +1173,17 @@ onMounted(() => {
 
               <!-- Core Profile Details -->
               <div class="bg-white rounded-2xl border border-slate-100 p-4 space-y-3">
-                <h4 class="text-sm font-semibold text-slate-900">个人基础档案</h4>
+                <div class="flex items-center justify-between gap-2">
+                  <h4 class="text-sm font-semibold text-slate-900">个人基础档案</h4>
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:text-rose-700"
+                    @click="profileEditOpen = true"
+                  >
+                    <Pencil class="w-3 h-3" /> 补录修改
+                  </button>
+                </div>
+
                 <div class="grid grid-cols-2 gap-3 text-xs">
                   <div class="bg-slate-50/80 rounded-xl p-2.5">
                     <span class="text-slate-400 block">性别 / 年龄</span>
@@ -833,11 +1224,42 @@ onMounted(() => {
                       {{ detail.annualIncome || '-' }}
                     </span>
                   </div>
-                  <div class="bg-slate-50/80 rounded-xl p-2.5 col-span-2">
+                  <div class="bg-slate-50/80 rounded-xl p-2.5">
+                    <span class="text-slate-400 flex items-center gap-1">
+                      <Home class="w-3 h-3 text-slate-400" /> 房产状况
+                    </span>
+                    <span class="font-medium text-slate-800 mt-0.5 block">
+                      {{ detail.housingStatus || '-' }}
+                    </span>
+                  </div>
+                  <div class="bg-slate-50/80 rounded-xl p-2.5">
+                    <span class="text-slate-400 flex items-center gap-1">
+                      <Car class="w-3 h-3 text-slate-400" /> 购车状况
+                    </span>
+                    <span class="font-medium text-slate-800 mt-0.5 block">
+                      {{ detail.carStatus || '-' }}
+                    </span>
+                  </div>
+                  <div class="bg-slate-50/80 rounded-xl p-2.5">
                     <span class="text-slate-400 block">现居城市</span>
                     <span class="font-medium text-slate-800 mt-0.5 block">
                       {{ detail.city || '-' }}
                     </span>
+                  </div>
+                  <div class="bg-slate-50/80 rounded-xl p-2.5">
+                    <span class="text-slate-400 flex items-center gap-1">
+                      <Calendar class="w-3 h-3 text-amber-500" /> 下次跟进日期
+                    </span>
+                    <div class="mt-0.5">
+                      <span
+                        v-if="getFollowUpBadge(detail.nextFollowUpAt)"
+                        class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] ring-1 ring-inset"
+                        :class="getFollowUpBadge(detail.nextFollowUpAt)!.classes"
+                      >
+                        {{ getFollowUpBadge(detail.nextFollowUpAt)!.label }}
+                      </span>
+                      <span v-else class="font-medium text-slate-500">未设置</span>
+                    </div>
                   </div>
                 </div>
 
@@ -849,11 +1271,66 @@ onMounted(() => {
                 </div>
               </div>
 
+              <!-- Future Guest Mini-Program Visibility & Tags -->
+              <div class="bg-white rounded-2xl border border-violet-100/80 p-4 space-y-3">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                  <div class="flex items-center gap-1.5">
+                    <Sparkles class="w-4 h-4 text-violet-500" />
+                    <h4 class="text-sm font-semibold text-slate-900">未来嘉宾展示底座</h4>
+                  </div>
+                  <span
+                    class="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium ring-1 ring-inset"
+                    :class="
+                      detail.guestPublicVisible
+                        ? 'bg-violet-50 text-violet-700 ring-violet-600/20'
+                        : 'bg-slate-100 text-slate-500 ring-slate-500/20'
+                    "
+                  >
+                    <Globe v-if="detail.guestPublicVisible" class="w-3 h-3" />
+                    <EyeOff v-else class="w-3 h-3" />
+                    {{ detail.guestPublicVisible ? '已开启脱敏展示' : '仅内部红娘可见' }}
+                  </span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                  <div class="bg-slate-50/80 rounded-xl p-2.5">
+                    <span class="text-slate-400 block">脱敏展示昵称</span>
+                    <span class="font-medium text-slate-800 mt-0.5 block">
+                      {{ detail.guestNickname || '未设置' }}
+                    </span>
+                  </div>
+                  <div class="bg-slate-50/80 rounded-xl p-2.5">
+                    <span class="text-slate-400 flex items-center gap-1">
+                      <Tag class="w-3 h-3 text-violet-400" /> 个性标签
+                    </span>
+                    <div v-if="detail.guestTags?.length" class="flex flex-wrap gap-1 mt-1">
+                      <span
+                        v-for="tag in detail.guestTags"
+                        :key="tag"
+                        class="inline-flex items-center rounded-full bg-violet-50 text-violet-700 px-2 py-0.5 text-[11px] font-medium"
+                      >
+                        {{ tag }}
+                      </span>
+                    </div>
+                    <span v-else class="font-medium text-slate-500 mt-0.5 block">未设置</span>
+                  </div>
+                </div>
+              </div>
+
               <!-- Authenticated Photos -->
               <div class="bg-white rounded-2xl border border-slate-100 p-4 space-y-3">
-                <h4 class="text-sm font-semibold text-slate-900">
-                  个人生活照（{{ detail.photos?.length || 0 }} 张）
-                </h4>
+                <div class="flex items-center justify-between gap-2">
+                  <h4 class="text-sm font-semibold text-slate-900">
+                    个人生活照（{{ detail.photos?.length || 0 }} 张）
+                  </h4>
+                  <button
+                    type="button"
+                    class="text-xs font-medium text-rose-600 hover:text-rose-700"
+                    @click="profileEditOpen = true"
+                  >
+                    补传 / 管理照片
+                  </button>
+                </div>
                 <PhotoLightbox :photos="detail.photos || []" />
               </div>
 
@@ -946,17 +1423,33 @@ onMounted(() => {
                   </button>
                 </div>
               </div>
+
+              <!-- Timestamped Follow-up Timeline -->
+              <FollowupTimeline
+                :submission-id="detail.id"
+                mode="matchmaker"
+                @added="handleFollowupAdded"
+              />
             </template>
           </div>
         </div>
       </div>
     </Teleport>
 
+    <!-- Profile Edit Modal -->
+    <ProfileEditModal
+      :open="profileEditOpen"
+      :submission="detail"
+      mode="matchmaker"
+      @close="profileEditOpen = false"
+      @saved="handleProfileSaved"
+    />
+
     <!-- Floating Toast -->
     <Teleport to="body">
       <div
         v-if="toastMsg"
-        class="fixed bottom-20 lg:bottom-8 left-1/2 -translate-x-1/2 z-[60] bg-slate-900/90 text-white text-xs sm:text-sm px-4 py-2.5 rounded-full shadow-lg flex items-center gap-2 whitespace-nowrap"
+        class="fixed bottom-20 lg:bottom-8 left-1/2 -translate-x-1/2 z-[70] bg-slate-900/90 text-white text-xs sm:text-sm px-4 py-2.5 rounded-full shadow-lg flex items-center gap-2 whitespace-nowrap"
       >
         <Check class="w-4 h-4 text-emerald-400 shrink-0" />
         <span>{{ toastMsg }}</span>

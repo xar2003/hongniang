@@ -17,8 +17,14 @@ import {
   ExternalLink,
   AlertCircle,
   Fingerprint,
+  FileSpreadsheet,
+  Wallet,
+  Coins,
+  BadgeCheck,
+  Clock,
+  Loader2,
 } from 'lucide-vue-next';
-import { apiGet, ApiError, formatBytes } from '@/api/client';
+import { apiGet, apiFetchBlob, ApiError, formatBytes, formatMoney } from '@/api/client';
 import { useAuthStore } from '@/stores/auth';
 import type { AdminDashboardResponse, MatchmakerStat, StorageAlertLevel } from '@/types';
 
@@ -34,9 +40,30 @@ const activePreset = ref<DatePreset>('this_month');
 const dateFrom = ref('');
 const dateTo = ref('');
 
+// Export commissions xlsx state
+const exportingCommissions = ref(false);
+const toastMsg = ref('');
+const toastType = ref<'success' | 'error'>('success');
+let toastTimer: number | undefined;
+
+function showToast(msg: string, type: 'success' | 'error' = 'success') {
+  toastMsg.value = msg;
+  toastType.value = type;
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastMsg.value = '';
+  }, 3600);
+}
+
 function toLocalDateStr(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function buildTodayCompact(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
 }
 
 function applyPreset(preset: Exclude<DatePreset, 'custom'>) {
@@ -90,6 +117,36 @@ async function loadDashboard() {
   }
 }
 
+async function handleExportCommissions() {
+  if (exportingCommissions.value) return;
+  exportingCommissions.value = true;
+  errorMsg.value = '';
+  try {
+    const queryDateFrom = activePreset.value === 'all' ? undefined : dateFrom.value || undefined;
+    const queryDateTo = activePreset.value === 'all' ? undefined : dateTo.value || undefined;
+    const { blob, filename } = await apiFetchBlob('/api/admin/export/commissions', {
+      dateFrom: queryDateFrom,
+      dateTo: queryDateTo,
+    });
+    const downloadName = filename || `hongniang-commissions-${buildTodayCompact()}.xlsx`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = downloadName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`财务提成对账单「${downloadName}」已开始下载`);
+  } catch (err) {
+    const msg = err instanceof ApiError ? err.message : '导出财务提成对账单失败，请稍后重试';
+    errorMsg.value = msg;
+    showToast(msg, 'error');
+  } finally {
+    exportingCommissions.value = false;
+  }
+}
+
 const summary = computed(() => dashboard.value?.summary ?? null);
 const storage = computed(() => dashboard.value?.storage ?? authStore.adminStorage);
 const stats = computed<MatchmakerStat[]>(() => dashboard.value?.matchmakerStats ?? []);
@@ -107,7 +164,7 @@ const dateRangeLabel = computed(() => {
 });
 
 const totalsRow = computed(() => {
-  return stats.value.reduce(
+  const sums = stats.value.reduce(
     (acc, row) => {
       acc.totalCount += row.totalCount;
       acc.verifiedCount += row.verifiedCount;
@@ -116,6 +173,10 @@ const totalsRow = computed(() => {
       acc.settledCount += row.settledCount;
       acc.invalidCount += row.invalidCount;
       acc.collisionCount += row.collisionCount;
+      acc.dealAmountFen += Math.round((row.dealAmount || 0) * 100);
+      acc.totalCommissionFen += Math.round((row.totalCommission || 0) * 100);
+      acc.settledCommissionFen += Math.round((row.settledCommission || 0) * 100);
+      acc.pendingCommissionFen += Math.round((row.pendingCommission || 0) * 100);
       return acc;
     },
     {
@@ -126,8 +187,26 @@ const totalsRow = computed(() => {
       settledCount: 0,
       invalidCount: 0,
       collisionCount: 0,
+      dealAmountFen: 0,
+      totalCommissionFen: 0,
+      settledCommissionFen: 0,
+      pendingCommissionFen: 0,
     }
   );
+
+  return {
+    totalCount: sums.totalCount,
+    verifiedCount: sums.verifiedCount,
+    matchedCount: sums.matchedCount,
+    dealCount: sums.dealCount,
+    settledCount: sums.settledCount,
+    invalidCount: sums.invalidCount,
+    collisionCount: sums.collisionCount,
+    dealAmount: sums.dealAmountFen / 100,
+    totalCommission: sums.totalCommissionFen / 100,
+    settledCommission: sums.settledCommissionFen / 100,
+    pendingCommission: sums.pendingCommissionFen / 100,
+  };
 });
 
 const storageMeta = computed(() => {
@@ -178,63 +257,95 @@ onMounted(() => {
 
 <template>
   <div class="space-y-6">
+    <!-- Toast -->
+    <Teleport to="body">
+      <div
+        v-if="toastMsg"
+        class="fixed top-5 right-5 z-60 max-w-sm rounded-xl px-4 py-3 shadow-lg border text-sm font-medium flex items-center gap-2"
+        :class="
+          toastType === 'success'
+            ? 'bg-slate-900 text-white border-slate-800'
+            : 'bg-rose-600 text-white border-rose-700'
+        "
+      >
+        <CheckCircle2 v-if="toastType === 'success'" class="w-4 h-4 text-emerald-400 shrink-0" />
+        <AlertCircle v-else class="w-4 h-4 text-rose-100 shrink-0" />
+        <span>{{ toastMsg }}</span>
+      </div>
+    </Teleport>
+
     <!-- Page Header & Filter Bar -->
-    <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+    <div class="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
       <div>
         <h1 class="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">总览与业绩统计</h1>
         <p class="text-sm text-slate-500 mt-1">
-          实时掌握红娘团队获客转化、提成核算明细与服务器磁盘健康状态
+          实时掌握红娘团队获客转化、成交提成财务核算与服务器磁盘健康状态
         </p>
       </div>
 
-      <!-- Date Range Filter -->
-      <div
-        class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-2.5 flex flex-wrap items-center gap-2"
-      >
-        <div class="inline-flex rounded-xl bg-slate-100 p-1">
-          <button
-            v-for="preset in presetButtons"
-            :key="preset.key"
-            type="button"
-            class="px-3 py-1.5 rounded-lg text-xs font-medium transition"
-            :class="
-              activePreset === preset.key
-                ? 'bg-white text-rose-600 shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
-            "
-            @click="applyPreset(preset.key)"
-          >
-            {{ preset.label }}
-          </button>
-        </div>
+      <!-- Date Range Filter & Export Action -->
+      <div class="flex flex-wrap items-center gap-2.5">
+        <div
+          class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-2.5 flex flex-wrap items-center gap-2"
+        >
+          <div class="inline-flex rounded-xl bg-slate-100 p-1">
+            <button
+              v-for="preset in presetButtons"
+              :key="preset.key"
+              type="button"
+              class="px-3 py-1.5 rounded-lg text-xs font-medium transition"
+              :class="
+                activePreset === preset.key
+                  ? 'bg-white text-rose-600 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              "
+              @click="applyPreset(preset.key)"
+            >
+              {{ preset.label }}
+            </button>
+          </div>
 
-        <div class="flex items-center gap-1.5 text-xs text-slate-500">
-          <Calendar class="w-3.5 h-3.5 text-slate-400 hidden sm:block" />
-          <input
-            v-model="dateFrom"
-            type="date"
-            aria-label="开始日期"
-            class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white focus:border-rose-500"
-            @change="handleCustomDateChange"
-          />
-          <span class="text-slate-400">至</span>
-          <input
-            v-model="dateTo"
-            type="date"
-            aria-label="结束日期"
-            class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white focus:border-rose-500"
-            @change="handleCustomDateChange"
-          />
+          <div class="flex items-center gap-1.5 text-xs text-slate-500">
+            <Calendar class="w-3.5 h-3.5 text-slate-400 hidden sm:block" />
+            <input
+              v-model="dateFrom"
+              type="date"
+              aria-label="开始日期"
+              class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white focus:border-rose-500"
+              @change="handleCustomDateChange"
+            />
+            <span class="text-slate-400">至</span>
+            <input
+              v-model="dateTo"
+              type="date"
+              aria-label="结束日期"
+              class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white focus:border-rose-500"
+              @change="handleCustomDateChange"
+            />
+          </div>
+
+          <button
+            type="button"
+            :disabled="loading"
+            class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-medium transition"
+            @click="loadDashboard"
+          >
+            <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
+            查询
+          </button>
         </div>
 
         <button
           type="button"
-          :disabled="loading"
-          class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-medium transition"
-          @click="loadDashboard"
+          :disabled="exportingCommissions"
+          class="inline-flex items-center gap-2 px-4 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-semibold shadow-2xs transition"
+          @click="handleExportCommissions"
         >
-          <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
-          查询
+          <Loader2 v-if="exportingCommissions" class="w-4 h-4 animate-spin" />
+          <FileSpreadsheet v-else class="w-4 h-4" />
+          <span>
+            {{ exportingCommissions ? '正在生成对账单...' : '一键导出财务提成对账单 (.xlsx)' }}
+          </span>
         </button>
       </div>
     </div>
@@ -371,6 +482,114 @@ onMounted(() => {
       </div>
     </div>
 
+    <!-- Financial Commission Summary Section -->
+    <section class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-5 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+            <Wallet class="w-5 h-5" />
+          </div>
+          <div>
+            <div class="flex items-center gap-2 flex-wrap">
+              <h2 class="text-base font-semibold text-slate-900">提成财务核算汇总</h2>
+              <span
+                class="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-600"
+              >
+                {{ dateRangeLabel }}
+              </span>
+            </div>
+            <p class="text-xs text-slate-500 mt-0.5">
+              精确按分核算成交合同额与红娘提成发放进度，点击顶部按钮可一键导出双 Sheet Excel 对账单
+            </p>
+          </div>
+        </div>
+
+        <RouterLink
+          :to="{ path: '/admin/submissions', query: { status: 'deal' } }"
+          class="inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:text-rose-700 shrink-0"
+        >
+          查看待结算成交客户
+          <ArrowRight class="w-3.5 h-3.5" />
+        </RouterLink>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4">
+        <!-- 1. 区间总成交额 -->
+        <div class="rounded-2xl bg-slate-50/80 border border-slate-200/80 p-4 flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-slate-500">区间总成交额</span>
+            <div class="w-8 h-8 rounded-xl bg-slate-900 text-white flex items-center justify-center">
+              <Wallet class="w-4 h-4" />
+            </div>
+          </div>
+          <div class="mt-3">
+            <div class="text-2xl font-bold text-slate-900 tabular-nums tracking-tight">
+              {{ summary ? formatMoney(summary.totalDealAmount) : '-' }}
+            </div>
+            <div class="text-[11px] text-slate-500 mt-1">
+              区间成交签约合同总金额
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. 区间应发提成 -->
+        <div class="rounded-2xl bg-sky-50/50 border border-sky-200/70 p-4 flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-sky-700">区间应发提成</span>
+            <div class="w-8 h-8 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center">
+              <Coins class="w-4 h-4" />
+            </div>
+          </div>
+          <div class="mt-3">
+            <div class="text-2xl font-bold text-sky-900 tabular-nums tracking-tight">
+              {{ summary ? formatMoney(summary.totalCommissionAmount) : '-' }}
+            </div>
+            <div class="text-[11px] text-sky-700/80 mt-1">
+              含已结提成与待结提成总额
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. 已结提成 -->
+        <div class="rounded-2xl bg-emerald-50/60 border border-emerald-200/80 p-4 flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-emerald-700">已结提成</span>
+            <div class="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+              <BadgeCheck class="w-4 h-4" />
+            </div>
+          </div>
+          <div class="mt-3">
+            <div class="text-2xl font-bold text-emerald-700 tabular-nums tracking-tight">
+              {{ summary ? formatMoney(summary.settledCommissionAmount) : '-' }}
+            </div>
+            <div class="text-[11px] text-emerald-700/80 mt-1">
+              已完成结算打款实发金额
+            </div>
+          </div>
+        </div>
+
+        <!-- 4. 待结提成 (highlighted in amber/rose) -->
+        <div
+          class="rounded-2xl bg-linear-to-br from-amber-50 via-rose-50/80 to-rose-100/60 border border-rose-200/90 shadow-2xs p-4 flex flex-col justify-between"
+        >
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-semibold text-rose-800">待结提成</span>
+            <div class="w-8 h-8 rounded-xl bg-rose-600 text-white flex items-center justify-center shadow-xs">
+              <Clock class="w-4 h-4" />
+            </div>
+          </div>
+          <div class="mt-3">
+            <div class="text-2xl font-extrabold text-rose-700 tabular-nums tracking-tight">
+              {{ summary ? formatMoney(summary.pendingCommissionAmount) : '-' }}
+            </div>
+            <div class="text-[11px] text-amber-800 font-medium mt-1">
+              待财务审核并结算发放金额
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- 40G Disk Capacity Monitoring Card -->
     <section class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-5">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
@@ -499,7 +718,7 @@ onMounted(() => {
         <div>
           <h2 class="text-base font-semibold text-slate-900">红娘业绩与提成统计表</h2>
           <p class="text-xs text-slate-500 mt-0.5">
-            统计口径：按提成归属红娘（{{ dateRangeLabel }}），便于每月直观核对成交与已结提成单数
+            统计口径：按提成归属红娘（{{ dateRangeLabel }}），直观核对成交单数、合同金额与已发/待发提成
           </p>
         </div>
         <RouterLink
@@ -512,27 +731,31 @@ onMounted(() => {
       </div>
 
       <div class="overflow-x-auto">
-        <table class="w-full min-w-[820px] text-left border-collapse">
+        <table class="w-full min-w-[1180px] text-left border-collapse">
           <thead>
             <tr class="bg-slate-50/90 border-b border-slate-200/80 text-xs font-semibold text-slate-600">
               <th class="py-3 pl-5 pr-3">红娘姓名</th>
-              <th class="py-3 px-3">账号状态</th>
-              <th class="py-3 px-3 text-right">区间线索数</th>
-              <th class="py-3 px-3 text-right">已核实</th>
-              <th class="py-3 px-3 text-right">跟进中</th>
-              <th class="py-3 px-3 text-right text-amber-700">已成交</th>
-              <th class="py-3 px-3 text-right text-rose-700">已结提成</th>
-              <th class="py-3 px-3 text-right">无效数</th>
-              <th class="py-3 px-3 text-right">撞单数</th>
-              <th class="py-3 pl-3 pr-5 text-right">快捷查看</th>
+              <th class="py-3 px-2.5">账号状态</th>
+              <th class="py-3 px-2.5 text-right">区间线索</th>
+              <th class="py-3 px-2.5 text-right">已核实</th>
+              <th class="py-3 px-2.5 text-right">跟进中</th>
+              <th class="py-3 px-2.5 text-right text-amber-700">已成交</th>
+              <th class="py-3 px-2.5 text-right text-rose-700">已结单</th>
+              <th class="py-3 px-2.5 text-right">无效</th>
+              <th class="py-3 px-2.5 text-right">撞单</th>
+              <th class="py-3 px-2.5 text-right text-slate-800">总成交额</th>
+              <th class="py-3 px-2.5 text-right text-sky-700">应发提成</th>
+              <th class="py-3 px-2.5 text-right text-emerald-700">已发</th>
+              <th class="py-3 px-2.5 text-right text-rose-700">待发</th>
+              <th class="py-3 pl-2.5 pr-5 text-right">快捷查看</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100 text-sm">
             <tr v-if="loading && !stats.length">
-              <td colspan="10" class="py-10 text-center text-slate-400">正在加载业绩统计...</td>
+              <td colspan="14" class="py-10 text-center text-slate-400">正在加载业绩统计...</td>
             </tr>
             <tr v-else-if="!stats.length">
-              <td colspan="10" class="py-10 text-center text-slate-400">暂无红娘业绩统计数据</td>
+              <td colspan="14" class="py-10 text-center text-slate-400">暂无红娘业绩统计数据</td>
             </tr>
             <tr
               v-for="row in stats"
@@ -543,9 +766,9 @@ onMounted(() => {
                 <div class="font-medium text-slate-900">{{ row.displayName }}</div>
                 <div class="text-xs text-slate-400">@{{ row.username }}</div>
               </td>
-              <td class="py-3.5 px-3">
+              <td class="py-3.5 px-2.5">
                 <span
-                  class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset"
+                  class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ring-1 ring-inset whitespace-nowrap"
                   :class="
                     row.isActive
                       ? 'bg-emerald-50 text-emerald-700 ring-emerald-600/20'
@@ -555,25 +778,25 @@ onMounted(() => {
                   {{ row.isActive ? '启用中' : '已停用' }}
                 </span>
               </td>
-              <td class="py-3.5 px-3 text-right font-semibold text-slate-900 tabular-nums">
+              <td class="py-3.5 px-2.5 text-right font-semibold text-slate-900 tabular-nums">
                 {{ row.totalCount }}
               </td>
-              <td class="py-3.5 px-3 text-right text-emerald-700 tabular-nums">
+              <td class="py-3.5 px-2.5 text-right text-emerald-700 tabular-nums">
                 {{ row.verifiedCount }}
               </td>
-              <td class="py-3.5 px-3 text-right text-violet-700 tabular-nums">
+              <td class="py-3.5 px-2.5 text-right text-violet-700 tabular-nums">
                 {{ row.matchedCount }}
               </td>
-              <td class="py-3.5 px-3 text-right font-bold text-amber-700 tabular-nums">
+              <td class="py-3.5 px-2.5 text-right font-bold text-amber-700 tabular-nums">
                 {{ row.dealCount }}
               </td>
-              <td class="py-3.5 px-3 text-right font-bold text-rose-600 tabular-nums">
+              <td class="py-3.5 px-2.5 text-right font-bold text-rose-600 tabular-nums">
                 {{ row.settledCount }}
               </td>
-              <td class="py-3.5 px-3 text-right text-slate-500 tabular-nums">
+              <td class="py-3.5 px-2.5 text-right text-slate-500 tabular-nums">
                 {{ row.invalidCount }}
               </td>
-              <td class="py-3.5 px-3 text-right tabular-nums">
+              <td class="py-3.5 px-2.5 text-right tabular-nums">
                 <span
                   v-if="row.collisionCount > 0"
                   class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-orange-50 text-orange-700"
@@ -582,7 +805,25 @@ onMounted(() => {
                 </span>
                 <span v-else class="text-slate-400">0</span>
               </td>
-              <td class="py-3.5 pl-3 pr-5 text-right">
+              <td class="py-3.5 px-2.5 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                {{ formatMoney(row.dealAmount) }}
+              </td>
+              <td class="py-3.5 px-2.5 text-right font-semibold text-sky-700 tabular-nums whitespace-nowrap">
+                {{ formatMoney(row.totalCommission) }}
+              </td>
+              <td
+                class="py-3.5 px-2.5 text-right font-medium tabular-nums whitespace-nowrap"
+                :class="row.settledCommission > 0 ? 'text-emerald-700' : 'text-slate-400'"
+              >
+                {{ formatMoney(row.settledCommission) }}
+              </td>
+              <td
+                class="py-3.5 px-2.5 text-right font-bold tabular-nums whitespace-nowrap"
+                :class="row.pendingCommission > 0 ? 'text-rose-600' : 'text-slate-400'"
+              >
+                {{ formatMoney(row.pendingCommission) }}
+              </td>
+              <td class="py-3.5 pl-2.5 pr-5 text-right whitespace-nowrap">
                 <RouterLink
                   :to="{ path: '/admin/submissions', query: { ownerId: String(row.matchmakerId) } }"
                   class="inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:text-rose-700 hover:underline"
@@ -594,17 +835,29 @@ onMounted(() => {
           </tbody>
           <tfoot v-if="stats.length" class="bg-slate-50/90 border-t-2 border-slate-200/80 text-sm font-semibold">
             <tr>
-              <td class="py-3 pl-5 pr-3 text-slate-900" colspan="2">
+              <td class="py-3 pl-5 pr-3 text-slate-900 whitespace-nowrap" colspan="2">
                 合计（{{ stats.length }} 个账号）
               </td>
-              <td class="py-3 px-3 text-right text-slate-900 tabular-nums">{{ totalsRow.totalCount }}</td>
-              <td class="py-3 px-3 text-right text-emerald-700 tabular-nums">{{ totalsRow.verifiedCount }}</td>
-              <td class="py-3 px-3 text-right text-violet-700 tabular-nums">{{ totalsRow.matchedCount }}</td>
-              <td class="py-3 px-3 text-right text-amber-700 tabular-nums">{{ totalsRow.dealCount }}</td>
-              <td class="py-3 px-3 text-right text-rose-600 tabular-nums">{{ totalsRow.settledCount }}</td>
-              <td class="py-3 px-3 text-right text-slate-600 tabular-nums">{{ totalsRow.invalidCount }}</td>
-              <td class="py-3 px-3 text-right text-orange-700 tabular-nums">{{ totalsRow.collisionCount }}</td>
-              <td class="py-3 pl-3 pr-5" />
+              <td class="py-3 px-2.5 text-right text-slate-900 tabular-nums">{{ totalsRow.totalCount }}</td>
+              <td class="py-3 px-2.5 text-right text-emerald-700 tabular-nums">{{ totalsRow.verifiedCount }}</td>
+              <td class="py-3 px-2.5 text-right text-violet-700 tabular-nums">{{ totalsRow.matchedCount }}</td>
+              <td class="py-3 px-2.5 text-right text-amber-700 tabular-nums">{{ totalsRow.dealCount }}</td>
+              <td class="py-3 px-2.5 text-right text-rose-600 tabular-nums">{{ totalsRow.settledCount }}</td>
+              <td class="py-3 px-2.5 text-right text-slate-600 tabular-nums">{{ totalsRow.invalidCount }}</td>
+              <td class="py-3 px-2.5 text-right text-orange-700 tabular-nums">{{ totalsRow.collisionCount }}</td>
+              <td class="py-3 px-2.5 text-right text-slate-900 tabular-nums whitespace-nowrap">
+                {{ formatMoney(totalsRow.dealAmount) }}
+              </td>
+              <td class="py-3 px-2.5 text-right text-sky-700 tabular-nums whitespace-nowrap">
+                {{ formatMoney(totalsRow.totalCommission) }}
+              </td>
+              <td class="py-3 px-2.5 text-right text-emerald-700 tabular-nums whitespace-nowrap">
+                {{ formatMoney(totalsRow.settledCommission) }}
+              </td>
+              <td class="py-3 px-2.5 text-right text-rose-700 tabular-nums whitespace-nowrap">
+                {{ formatMoney(totalsRow.pendingCommission) }}
+              </td>
+              <td class="py-3 pl-2.5 pr-5" />
             </tr>
           </tfoot>
         </table>

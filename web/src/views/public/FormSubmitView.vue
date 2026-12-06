@@ -625,8 +625,12 @@ onMounted(() => {
 
         <div class="relative space-y-3">
           <div class="flex items-center justify-between gap-2 flex-wrap">
-            <span class="inline-flex items-center gap-1.5 text-xs font-medium bg-white/20 backdrop-blur-xs px-3 py-1 rounded-full">
-              <Heart class="w-3.5 h-3.5 fill-current" />
+            <span class="inline-flex items-center gap-2 text-xs font-semibold bg-white/20 backdrop-blur-xs pl-1.5 pr-3 py-1 rounded-full">
+              <img
+                src="/logo.png"
+                :alt="formMeta.orgName"
+                class="w-6 h-6 rounded-full object-cover ring-1 ring-white/50 shrink-0"
+              />
               {{ formMeta.orgName }}
             </span>
             <span class="inline-flex items-center gap-1.5 text-xs font-medium bg-black/15 px-3 py-1 rounded-full">

@@ -10,6 +10,28 @@ export type SubmissionStatus =
 
 export type StorageAlertLevel = 'ok' | 'warn' | 'critical' | 'blocked';
 
+export type FollowupCategory =
+  | 'contact'
+  | 'verify'
+  | 'match'
+  | 'meetup'
+  | 'deal'
+  | 'other';
+
+export type WebhookType = 'wecom' | 'dingtalk' | 'feishu' | 'custom';
+
+export type AuditAction =
+  | 'initial_bind'
+  | 'collision_locked'
+  | 'expired_rebind'
+  | 'admin_reassign'
+  | 'reveal_pii'
+  | 'cleanup_archive'
+  | 'edit_profile'
+  | 'update_commission'
+  | 'export_data'
+  | 'reveal_limit_hit';
+
 export interface AuthUser {
   id: number;
   username: string;
@@ -114,13 +136,7 @@ export interface SubmissionPhotoMeta {
 export interface OwnershipLogItem {
   id: number;
   submissionId: number | null;
-  action:
-    | 'initial_bind'
-    | 'collision_locked'
-    | 'expired_rebind'
-    | 'admin_reassign'
-    | 'reveal_pii'
-    | 'cleanup_archive';
+  action: AuditAction;
   fromMatchmakerId: number | null;
   fromMatchmakerName?: string;
   toMatchmakerId: number | null;
@@ -129,6 +145,65 @@ export interface OwnershipLogItem {
   operatorName?: string;
   reason: string;
   createdAt: string;
+}
+
+export interface AuditLogItem extends OwnershipLogItem {
+  submissionFullName?: string;
+  operatorRole?: UserRole | null;
+}
+
+export interface TodayRevealUsageItem {
+  userId: number;
+  displayName: string;
+  username: string;
+  usedToday: number;
+  limit: number;
+  hitLimitToday: number;
+}
+
+export interface AuditLogsResponse {
+  items: AuditLogItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  todayRevealUsage: TodayRevealUsageItem[];
+  dailyRevealLimit: number;
+}
+
+export interface FollowupItem {
+  id: number;
+  submissionId: number;
+  operatorUserId: number;
+  operatorName: string;
+  operatorRole: UserRole;
+  category: FollowupCategory;
+  content: string;
+  nextFollowUpAt: string;
+  createdAt: string;
+}
+
+export interface ProfileEditPayload {
+  fullName?: string;
+  gender?: 'male' | 'female';
+  birthYear?: number | null;
+  birthDate?: string;
+  phone?: string;
+  wechat?: string;
+  idCard?: string;
+  heightCm?: number | null;
+  weightKg?: number | null;
+  education?: string;
+  occupation?: string;
+  annualIncome?: string;
+  maritalStatus?: string;
+  city?: string;
+  housingStatus?: string;
+  carStatus?: string;
+  partnerExpectation?: string;
+  guestPublicVisible?: boolean;
+  guestNickname?: string;
+  guestTags?: string[];
+  nextFollowUpAt?: string;
 }
 
 export interface SubmissionItem {
@@ -158,6 +233,17 @@ export interface SubmissionItem {
   annualIncome: string;
   maritalStatus: string;
   city: string;
+  housingStatus: string;
+  carStatus: string;
+  guestPublicVisible: boolean;
+  guestNickname: string;
+  guestTags: string[];
+  nextFollowUpAt: string;
+  dealAmount: number;
+  commissionRate: number;
+  commissionAmount: number;
+  settledAt: string;
+  settlementBatch: string;
   partnerExpectation: string;
   extraAnswers: ExtraAnswerItem[];
   matchmakerNote: string;
@@ -183,6 +269,12 @@ export interface MatchmakerOverview {
   dealCount: number;
   settledCount: number;
   collisionCount: number;
+  dealAmount: number;
+  totalCommission: number;
+  settledCommission: number;
+  pendingCommission: number;
+  dailyRevealUsed: number;
+  dailyRevealLimit: number;
   qrCode: string;
   formUrl: string;
   orgName: string;
@@ -249,6 +341,10 @@ export interface MatchmakerStat {
   settledCount: number;
   invalidCount: number;
   collisionCount: number;
+  dealAmount: number;
+  totalCommission: number;
+  settledCommission: number;
+  pendingCommission: number;
 }
 
 export interface AdminDashboardResponse {
@@ -261,6 +357,10 @@ export interface AdminDashboardResponse {
     collisionCount: number;
     activeMatchmakers: number;
     totalMatchmakers: number;
+    totalDealAmount: number;
+    totalCommissionAmount: number;
+    settledCommissionAmount: number;
+    pendingCommissionAmount: number;
   };
   matchmakerStats: MatchmakerStat[];
   storage: StorageStatus;
@@ -274,6 +374,11 @@ export interface SystemSettings {
   storageWarnPercent: number;
   storageCriticalPercent: number;
   storageBlockPercent: number;
+  webhookEnabled: boolean;
+  webhookType: WebhookType;
+  webhookUrl: string;
+  webhookNotifyCollision: boolean;
+  dailyRevealLimit: number;
 }
 
 export const STATUS_LABELS: Record<SubmissionStatus, string> = {
@@ -283,6 +388,35 @@ export const STATUS_LABELS: Record<SubmissionStatus, string> = {
   deal: '已成交',
   settled: '已结提成',
   invalid: '无效作废',
+};
+
+export const FOLLOWUP_CATEGORY_LABELS: Record<FollowupCategory, string> = {
+  contact: '沟通联系',
+  verify: '资料核实',
+  match: '方案匹配',
+  meetup: '线下约见',
+  deal: '签约成交',
+  other: '其他跟进',
+};
+
+export const AUDIT_ACTION_LABELS: Record<AuditAction, string> = {
+  initial_bind: '首次扫码归属',
+  collision_locked: '保护期撞单锁定',
+  expired_rebind: '超期重新归属',
+  admin_reassign: '管理员改派归属',
+  reveal_pii: '查看明文联系方式',
+  cleanup_archive: '存储归档清理',
+  edit_profile: '补录/修改档案',
+  update_commission: '更新提成核算',
+  export_data: '导出客户/财务数据',
+  reveal_limit_hit: '触发明文查看上限',
+};
+
+export const WEBHOOK_TYPE_LABELS: Record<WebhookType, string> = {
+  wecom: '企业微信群机器人',
+  dingtalk: '钉钉群机器人',
+  feishu: '飞书群机器人',
+  custom: '自定义 JSON Webhook',
 };
 
 export const EDUCATION_OPTIONS = [
@@ -307,4 +441,18 @@ export const INCOME_OPTIONS = [
   '20-50万',
   '50-100万',
   '100万以上',
+];
+
+export const HOUSING_OPTIONS = [
+  '已购房无贷',
+  '已购房有贷',
+  '计划近期购房',
+  '暂未购房',
+  '与父母同住',
+];
+
+export const CAR_OPTIONS = [
+  '已购车',
+  '计划购车',
+  '暂未购车',
 ];

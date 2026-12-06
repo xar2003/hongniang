@@ -1,6 +1,8 @@
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import type { AppConfig } from '../config.js';
 import type {
+  AuditAction,
+  FollowupCategory,
   OwnershipLogItem,
   PaginatedResponse,
   SubmissionItem,
@@ -31,6 +33,55 @@ export const MATCHMAKER_ALLOWED_STATUSES = new Set<SubmissionStatus>([
   'deal',
   'invalid',
 ]);
+
+export const VALID_FOLLOWUP_CATEGORIES = new Set<FollowupCategory>([
+  'contact',
+  'verify',
+  'match',
+  'meetup',
+  'deal',
+  'other',
+]);
+
+export const VALID_AUDIT_ACTIONS = new Set<AuditAction>([
+  'initial_bind',
+  'collision_locked',
+  'expired_rebind',
+  'admin_reassign',
+  'reveal_pii',
+  'cleanup_archive',
+  'edit_profile',
+  'update_commission',
+  'export_data',
+  'reveal_limit_hit',
+]);
+
+export function getShanghaiTodayStartIso(nowMs = Date.now()): string {
+  const tzOffsetMs = 8 * 60 * 60 * 1000;
+  const local = new Date(nowMs + tzOffsetMs);
+  const y = local.getUTCFullYear();
+  const m = local.getUTCMonth();
+  const d = local.getUTCDate();
+  return new Date(Date.UTC(y, m, d, 0, 0, 0, 0) - tzOffsetMs).toISOString();
+}
+
+export function getTodayRevealCount(
+  db: DatabaseSync,
+  userId: number,
+  nowMs = Date.now()
+): number {
+  const todayStartIso = getShanghaiTodayStartIso(nowMs);
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM ownership_logs
+       WHERE operator_user_id = ?
+         AND action = 'reveal_pii'
+         AND created_at >= ?`
+    )
+    .get(userId, todayStartIso) as { cnt: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
 
 export interface SubmissionQueryFilters {
   page?: number;
@@ -105,8 +156,9 @@ export function querySubmissionsPaginated(
       's.wechat LIKE ?',
       's.phone_masked LIKE ?',
       's.id_card_masked LIKE ?',
+      's.guest_nickname LIKE ?',
     ];
-    params.push(like, like, like, like, like);
+    params.push(like, like, like, like, like, like);
 
     const digits = kw.replace(/\D/g, '');
     if (digits.length === 11) {

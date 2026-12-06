@@ -117,13 +117,20 @@ onMounted(() => {
         <div class="absolute -bottom-16 -left-10 w-56 h-56 rounded-full bg-white/10" />
 
         <div class="relative space-y-6">
-          <div class="inline-flex items-center gap-2 bg-white/15 backdrop-blur-xs px-3.5 py-1.5 rounded-full text-xs font-medium">
-            <Heart class="w-3.5 h-3.5 fill-current" />
-            婚恋机构内部工作台
+          <div class="flex items-center gap-3.5">
+            <img
+              src="/logo.png"
+              alt="非诚勿扰婚恋"
+              class="w-16 h-16 rounded-2xl shadow-md ring-2 ring-white/30 object-cover bg-[#c41010] shrink-0"
+            />
+            <div class="inline-flex items-center gap-1.5 bg-white/15 backdrop-blur-xs px-3 py-1.5 rounded-full text-xs font-medium">
+              <Heart class="w-3.5 h-3.5 fill-current" />
+              内部业务工作台
+            </div>
           </div>
           <div class="space-y-3">
             <h1 class="text-3xl font-bold leading-tight tracking-tight">
-              红娘信息收集与<br />提成归属管理系统
+              非诚勿扰婚恋<br />红娘业务管理系统
             </h1>
             <p class="text-sm text-rose-100 leading-relaxed">
               专属活码表单收集、保护期防撞单归属锁定、客户脱敏安全管理，让每一份牵线业绩都清晰可溯。
@@ -146,12 +153,14 @@ onMounted(() => {
       <!-- Right Login Form -->
       <div class="lg:col-span-7 p-6 sm:p-10 flex flex-col justify-center">
         <!-- Mobile Brand Header -->
-        <div class="lg:hidden flex items-center gap-2.5 mb-6">
-          <div class="w-10 h-10 rounded-2xl bg-rose-600 text-white flex items-center justify-center shadow-xs">
-            <Heart class="w-5 h-5 fill-current" />
-          </div>
+        <div class="lg:hidden flex items-center gap-3 mb-6">
+          <img
+            src="/logo.png"
+            alt="非诚勿扰婚恋"
+            class="w-12 h-12 rounded-2xl shadow-xs ring-1 ring-rose-100 object-cover shrink-0"
+          />
           <div>
-            <h1 class="text-lg font-bold text-slate-900">红娘业务工作台</h1>
+            <h1 class="text-lg font-bold text-slate-900">非诚勿扰婚恋</h1>
             <p class="text-xs text-slate-500">总管理员 / 专属红娘统一登录</p>
           </div>
         </div>

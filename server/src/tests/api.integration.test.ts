@@ -151,7 +151,7 @@ describe('Hongniang API End-to-End Integration', () => {
     });
     expect(meRes.statusCode).toBe(200);
     expect(meRes.json().user.displayName).toBe('总管理员');
-    expect(meRes.json().orgName).toBe('良缘婚恋工作室');
+    expect(meRes.json().orgName).toBe('非诚勿扰婚恋');
 
     // Change admin password
     const newAdminPwd = 'NewBoss@2026!';

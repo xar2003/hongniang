@@ -109,6 +109,10 @@ export function apiPatch<T>(path: string, payload?: unknown, options?: RequestOp
   return apiRequest<T>(path, { ...options, method: 'PATCH', body: JSON.stringify(payload) });
 }
 
+export function apiDelete<T>(path: string, options?: RequestOptions) {
+  return apiRequest<T>(path, { ...options, method: 'DELETE' });
+}
+
 /**
  * Fetch authenticated binary file (e.g. photo or ZIP export) as a Blob.
  */
@@ -155,4 +159,10 @@ export function formatDateTime(iso: string | undefined | null): string {
   if (Number.isNaN(d.getTime())) return iso;
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function formatMoney(yuan: number | undefined | null): string {
+  const v = Number(yuan ?? 0);
+  if (!Number.isFinite(v)) return '¥0.00';
+  return `¥${v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }

@@ -23,17 +23,36 @@ import {
   Lock,
   Loader2,
   ArrowRight,
+  Pencil,
+  Calculator,
+  CalendarClock,
+  Sparkles,
+  Tag,
+  Coins,
+  BadgeCheck,
 } from 'lucide-vue-next';
-import { apiGet, apiPost, apiPatch, ApiError, formatDateTime } from '@/api/client';
+import {
+  apiGet,
+  apiPost,
+  apiPatch,
+  ApiError,
+  formatDateTime,
+  formatMoney,
+} from '@/api/client';
 import StatusBadge from '@/components/StatusBadge.vue';
 import PhotoLightbox from '@/components/PhotoLightbox.vue';
+import ProfileEditModal from '@/components/ProfileEditModal.vue';
+import FollowupTimeline from '@/components/FollowupTimeline.vue';
 import {
   STATUS_LABELS,
+  AUDIT_ACTION_LABELS,
+  type AuditAction,
+  type FollowupItem,
   type SubmissionItem,
   type SubmissionStatus,
   type PaginatedResponse,
   type MatchmakerAdminItem,
-  type OwnershipLogItem,
+  type SystemSettings,
 } from '@/types';
 
 const route = useRoute();
@@ -46,6 +65,19 @@ const ALL_STATUSES: SubmissionStatus[] = [
   'settled',
   'invalid',
 ];
+
+function getTodayDateStr(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+const todayDateStr = getTodayDateStr();
+
+function isFollowUpDue(dateStr: string | undefined): boolean {
+  if (!dateStr) return false;
+  return dateStr <= todayDateStr;
+}
 
 // Toast
 const toastMsg = ref('');
@@ -76,8 +108,9 @@ async function copyText(text: string, key: string, label = '已复制到剪贴�
   }
 }
 
-// Matchmakers list for filters & reassign
+// Matchmakers list & maxPhotos setting
 const matchmakers = ref<MatchmakerAdminItem[]>([]);
+const maxPhotos = ref(5);
 
 async function loadMatchmakers() {
   try {
@@ -85,6 +118,20 @@ async function loadMatchmakers() {
     matchmakers.value = res.items || [];
   } catch {
     // ignore silently; filters still usable
+  }
+}
+
+type SettingsApiResponse = SystemSettings | { ok?: boolean; settings: SystemSettings };
+
+async function loadMaxPhotosSetting() {
+  try {
+    const res = await apiGet<SettingsApiResponse>('/api/admin/settings');
+    const settings = 'settings' in res && res.settings ? res.settings : (res as SystemSettings);
+    if (settings.maxPhotos && Number.isInteger(settings.maxPhotos)) {
+      maxPhotos.value = settings.maxPhotos;
+    }
+  } catch {
+    // fallback to default 5
   }
 }
 
@@ -164,15 +211,70 @@ const drawerOpen = ref(false);
 const detailLoading = ref(false);
 const detailError = ref('');
 const detail = ref<SubmissionItem | null>(null);
+const profileEditOpen = ref(false);
 
 // Reveal PII state
 const revealing = ref(false);
 const revealedPii = ref<{ phone: string; idCard: string } | null>(null);
 
-// Admin update status & note
+// Admin update status, commission & note
 const editStatus = ref<SubmissionStatus>('new');
+const editDealAmount = ref<number>(0);
+const editCommissionRate = ref<number>(0);
+const editCommissionAmount = ref<number>(0);
+const editSettlementBatch = ref('');
 const editAdminNote = ref('');
+const commissionManuallyEdited = ref(false);
 const savingDetail = ref(false);
+
+function syncEditFormFromDetail(data: SubmissionItem) {
+  editStatus.value = data.status;
+  editDealAmount.value = Number.isFinite(data.dealAmount) ? data.dealAmount : 0;
+  editCommissionRate.value = Number.isFinite(data.commissionRate) ? data.commissionRate : 0;
+  editCommissionAmount.value = Number.isFinite(data.commissionAmount) ? data.commissionAmount : 0;
+  editSettlementBatch.value = data.settlementBatch || '';
+  editAdminNote.value = data.adminNote || '';
+  commissionManuallyEdited.value = false;
+}
+
+function roundMoney(value: number): number {
+  if (!Number.isFinite(value) || value < 0) return 0;
+  return Math.round(value * 100) / 100;
+}
+
+const autoCalculatedCommission = computed<number | null>(() => {
+  const deal = Number(editDealAmount.value);
+  const rate = Number(editCommissionRate.value);
+  if (!Number.isFinite(deal) || !Number.isFinite(rate) || deal <= 0 || rate <= 0) {
+    return null;
+  }
+  return roundMoney((deal * rate) / 100);
+});
+
+const hasCommissionCalcDiff = computed(() => {
+  if (autoCalculatedCommission.value === null) return false;
+  const current = Number(editCommissionAmount.value) || 0;
+  return Math.abs(autoCalculatedCommission.value - current) >= 0.01;
+});
+
+function handleDealOrRateInput() {
+  if (commissionManuallyEdited.value) return;
+  const deal = Number(editDealAmount.value);
+  const rate = Number(editCommissionRate.value);
+  if (Number.isFinite(deal) && Number.isFinite(rate) && deal >= 0 && rate > 0) {
+    editCommissionAmount.value = roundMoney((deal * rate) / 100);
+  }
+}
+
+function handleCommissionManualInput() {
+  commissionManuallyEdited.value = true;
+}
+
+function applyAutoCalculatedCommission() {
+  if (autoCalculatedCommission.value === null) return;
+  editCommissionAmount.value = autoCalculatedCommission.value;
+  commissionManuallyEdited.value = false;
+}
 
 async function fetchSubmissionDetail(id: number, keepRevealed = false) {
   detailLoading.value = true;
@@ -184,8 +286,7 @@ async function fetchSubmissionDetail(id: number, keepRevealed = false) {
     const res = await apiGet<SubmissionDetailResponse>(`/api/admin/submissions/${id}`);
     const data = unwrapSubmission(res);
     detail.value = data;
-    editStatus.value = data.status;
-    editAdminNote.value = data.adminNote || '';
+    syncEditFormFromDetail(data);
   } catch (err) {
     detailError.value = err instanceof ApiError ? err.message : '获取客户详情失败';
   } finally {
@@ -196,15 +297,27 @@ async function fetchSubmissionDetail(id: number, keepRevealed = false) {
 function openDetail(item: SubmissionItem) {
   drawerOpen.value = true;
   detail.value = item;
-  editStatus.value = item.status;
-  editAdminNote.value = item.adminNote || '';
+  syncEditFormFromDetail(item);
   revealedPii.value = null;
   void fetchSubmissionDetail(item.id, false);
+}
+
+function openDetailById(id: number) {
+  if (!Number.isInteger(id) || id <= 0) return;
+  drawerOpen.value = true;
+  const existing = items.value.find((row) => row.id === id) || null;
+  detail.value = existing;
+  if (existing) {
+    syncEditFormFromDetail(existing);
+  }
+  revealedPii.value = null;
+  void fetchSubmissionDetail(id, false);
 }
 
 function closeDrawer() {
   drawerOpen.value = false;
   reassignModalOpen.value = false;
+  profileEditOpen.value = false;
 }
 
 async function handleRevealPii() {
@@ -219,7 +332,6 @@ async function handleRevealPii() {
       idCard: res.idCard || '',
     };
     showToast('已解锁明文手机号/身份证，本次操作已记入审计日志');
-    // Refresh detail silently to update audit timeline
     await fetchSubmissionDetail(detail.value.id, true);
   } catch (err) {
     showToast(err instanceof ApiError ? err.message : '查看明文信息失败', 'error');
@@ -228,8 +340,30 @@ async function handleRevealPii() {
   }
 }
 
-async function handleSaveStatusAndNote() {
+async function handleSaveStatusAndCommission() {
   if (!detail.value || savingDetail.value) return;
+
+  const dealAmount = Number(editDealAmount.value);
+  const commissionRate = Number(editCommissionRate.value);
+  const commissionAmount = Number(editCommissionAmount.value);
+
+  if (!Number.isFinite(dealAmount) || dealAmount < 0) {
+    showToast('成交合同金额不能为负数', 'error');
+    return;
+  }
+  if (!Number.isFinite(commissionRate) || commissionRate < 0 || commissionRate > 100) {
+    showToast('提成比例须在 0 ~ 100% 之间', 'error');
+    return;
+  }
+  if (!Number.isFinite(commissionAmount) || commissionAmount < 0) {
+    showToast('应发提成金额不能为负数', 'error');
+    return;
+  }
+  if (editSettlementBatch.value.trim().length > 60) {
+    showToast('结算批次 / 单号不能超过 60 个字符', 'error');
+    return;
+  }
+
   savingDetail.value = true;
   try {
     await apiPatch<{ ok: true; item?: SubmissionItem }>(
@@ -237,9 +371,13 @@ async function handleSaveStatusAndNote() {
       {
         status: editStatus.value,
         adminNote: editAdminNote.value.trim(),
+        dealAmount: roundMoney(dealAmount),
+        commissionRate: Math.round(commissionRate * 100) / 100,
+        commissionAmount: roundMoney(commissionAmount),
+        settlementBatch: editSettlementBatch.value.trim(),
       }
     );
-    showToast(`客户 #${detail.value.id} 状态与管理员备注已更新`);
+    showToast(`客户 #${detail.value.id} 状态、提成核算与备注已更新`);
     await Promise.all([
       fetchSubmissionDetail(detail.value.id, Boolean(revealedPii.value)),
       loadSubmissions(false),
@@ -248,6 +386,32 @@ async function handleSaveStatusAndNote() {
     showToast(err instanceof ApiError ? err.message : '保存失败，请重试', 'error');
   } finally {
     savingDetail.value = false;
+  }
+}
+
+async function handleProfileSaved(updated: SubmissionItem) {
+  profileEditOpen.value = false;
+  if (detail.value && detail.value.id === updated.id) {
+    detail.value = {
+      ...detail.value,
+      ...updated,
+    };
+  }
+  showToast(`客户 #${updated.id} 档案资料已更新并记入审计日志`);
+  await Promise.all([
+    fetchSubmissionDetail(updated.id, Boolean(revealedPii.value)),
+    loadSubmissions(false),
+  ]);
+}
+
+function handleFollowupAdded(item: FollowupItem) {
+  if (detail.value && detail.value.id === item.submissionId && item.nextFollowUpAt) {
+    detail.value = {
+      ...detail.value,
+      nextFollowUpAt: item.nextFollowUpAt,
+    };
+    void loadSubmissions(false);
+    showToast(`已记录跟进并更新下次跟进日期：${item.nextFollowUpAt}`);
   }
 }
 
@@ -311,51 +475,59 @@ async function submitReassign() {
   }
 }
 
-// Ownership audit log formatting
-const LOG_ACTION_META: Record<
-  OwnershipLogItem['action'],
-  { label: string; dotClass: string; badgeClass: string }
-> = {
+// Ownership & Security Audit log formatting (all 10 AuditAction types)
+const LOG_ACTION_STYLE: Record<AuditAction, { dotClass: string; badgeClass: string }> = {
   initial_bind: {
-    label: '首次扫码归属',
     dotClass: 'bg-emerald-500',
     badgeClass: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
   },
   collision_locked: {
-    label: '保护期撞单锁定',
     dotClass: 'bg-orange-500',
     badgeClass: 'bg-orange-50 text-orange-700 ring-orange-600/25',
   },
   expired_rebind: {
-    label: '超保护期重新归属',
     dotClass: 'bg-sky-500',
     badgeClass: 'bg-sky-50 text-sky-700 ring-sky-600/20',
   },
   admin_reassign: {
-    label: '管理员手动改派',
-    dotClass: 'bg-rose-600',
-    badgeClass: 'bg-rose-50 text-rose-700 ring-rose-600/25',
+    dotClass: 'bg-orange-600',
+    badgeClass: 'bg-orange-50 text-orange-800 ring-orange-600/25',
   },
   reveal_pii: {
-    label: '查看明文隐私',
-    dotClass: 'bg-violet-500',
-    badgeClass: 'bg-violet-50 text-violet-700 ring-violet-600/20',
+    dotClass: 'bg-amber-500',
+    badgeClass: 'bg-amber-50 text-amber-800 ring-amber-600/25',
   },
   cleanup_archive: {
-    label: '历史归档清理',
-    dotClass: 'bg-slate-500',
-    badgeClass: 'bg-slate-100 text-slate-600 ring-slate-500/20',
+    dotClass: 'bg-violet-500',
+    badgeClass: 'bg-violet-50 text-violet-700 ring-violet-600/25',
+  },
+  edit_profile: {
+    dotClass: 'bg-sky-500',
+    badgeClass: 'bg-sky-50 text-sky-700 ring-sky-600/20',
+  },
+  update_commission: {
+    dotClass: 'bg-emerald-600',
+    badgeClass: 'bg-emerald-50 text-emerald-800 ring-emerald-600/25',
+  },
+  export_data: {
+    dotClass: 'bg-violet-600',
+    badgeClass: 'bg-violet-50 text-violet-700 ring-violet-600/25',
+  },
+  reveal_limit_hit: {
+    dotClass: 'bg-red-600',
+    badgeClass: 'bg-red-100 text-red-800 ring-red-600/30',
   },
 };
 
-function getLogMeta(action: OwnershipLogItem['action']) {
-  return (
-    LOG_ACTION_META[action] || {
-      label: action,
-      dotClass: 'bg-slate-400',
-      badgeClass: 'bg-slate-100 text-slate-600 ring-slate-500/20',
-    }
-  );
+function getLogMeta(action: AuditAction) {
+  const style = LOG_ACTION_STYLE[action] || {
+    dotClass: 'bg-slate-400',
+    badgeClass: 'bg-slate-100 text-slate-600 ring-slate-500/20',
+  };
+  return {
+    label: AUDIT_ACTION_LABELS[action] || action,
+    ...style,
+  };
 }
 
 function formatExtraValue(val: string | string[]): string {
@@ -369,6 +541,10 @@ function isProtectionActive(iso: string | undefined): boolean {
   return !Number.isNaN(ts) && ts > Date.now();
 }
 
+function isSubmissionStatus(val: unknown): val is SubmissionStatus {
+  return typeof val === 'string' && (ALL_STATUSES as string[]).includes(val);
+}
+
 watch(
   () => route.query.ownerId,
   (val) => {
@@ -379,12 +555,47 @@ watch(
   }
 );
 
+watch(
+  () => route.query.status,
+  (val) => {
+    if (isSubmissionStatus(val) && val !== filters.value.status) {
+      filters.value.status = val;
+      void loadSubmissions(true);
+    }
+  }
+);
+
+watch(
+  () => route.query.submissionId,
+  (val) => {
+    if (typeof val === 'string') {
+      const id = Number(val);
+      if (Number.isInteger(id) && id > 0) {
+        openDetailById(id);
+      }
+    }
+  }
+);
+
 onMounted(() => {
   if (typeof route.query.ownerId === 'string') {
     filters.value.ownerId = route.query.ownerId;
   }
-  void loadMatchmakers();
-  void loadSubmissions(true);
+  if (isSubmissionStatus(route.query.status)) {
+    filters.value.status = route.query.status;
+  }
+  if (typeof route.query.keyword === 'string') {
+    filters.value.keyword = route.query.keyword;
+  }
+
+  void Promise.all([loadMatchmakers(), loadMaxPhotosSetting(), loadSubmissions(true)]).then(() => {
+    if (typeof route.query.submissionId === 'string') {
+      const id = Number(route.query.submissionId);
+      if (Number.isInteger(id) && id > 0) {
+        openDetailById(id);
+      }
+    }
+  });
 });
 </script>
 
@@ -411,7 +622,7 @@ onMounted(() => {
     <div>
       <h1 class="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">全量客户与提成管理</h1>
       <p class="text-sm text-slate-500 mt-1">
-        支持按完整手机号/身份证号精确检索、审核提成结算状态、查看撞单保护期并留痕改派归属
+        支持按完整手机号/身份证号精确检索、补录资料、记录跟进时间线、精确核算提成并留痕改派归属
       </p>
     </div>
 
@@ -544,18 +755,18 @@ onMounted(() => {
     <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
       <div class="px-5 py-3 border-b border-slate-100 flex items-center justify-between text-xs text-slate-500">
         <span>共检索到 <strong class="text-slate-900">{{ total }}</strong> 条客户登记记录</span>
-        <span>点击任意行或「详情」按钮可查看照片、明文联系信息与改派提成归属</span>
+        <span>点击任意行或「查看详情」可补录资料、记录跟进、核算提成及改派归属</span>
       </div>
 
       <div class="overflow-x-auto">
-        <table class="w-full min-w-[1040px] text-left border-collapse">
+        <table class="w-full min-w-[1080px] text-left border-collapse">
           <thead>
             <tr class="bg-slate-50/90 border-b border-slate-200/80 text-xs font-semibold text-slate-600">
               <th class="py-3 pl-5 pr-2 w-16">ID</th>
               <th class="py-3 px-3">客户资料</th>
               <th class="py-3 px-3">脱敏手机与身份核验</th>
               <th class="py-3 px-3">提成归属红娘</th>
-              <th class="py-3 px-3">状态与撞单</th>
+              <th class="py-3 px-3">状态 / 提成与跟进</th>
               <th class="py-3 px-3 text-center">生活照</th>
               <th class="py-3 px-3">提交时间</th>
               <th class="py-3 pl-3 pr-5 text-right">操作</th>
@@ -577,7 +788,7 @@ onMounted(() => {
               <td class="py-3.5 pl-5 pr-2 text-xs font-mono text-slate-500">#{{ item.id }}</td>
 
               <td class="py-3.5 px-3">
-                <div class="flex items-center gap-2 flex-wrap">
+                <div class="flex items-center gap-1.5 flex-wrap">
                   <span class="font-semibold text-slate-900">{{ item.fullName }}</span>
                   <span
                     class="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium"
@@ -594,8 +805,15 @@ onMounted(() => {
                     {{ item.birthYear }}年
                   </span>
                   <span v-if="item.city" class="text-xs text-slate-500">· {{ item.city }}</span>
+                  <span
+                    v-if="item.guestPublicVisible"
+                    class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-teal-50 text-teal-700 ring-1 ring-inset ring-teal-600/20 text-[10px] font-medium"
+                  >
+                    <Sparkles class="w-2.5 h-2.5" />
+                    可公开嘉宾
+                  </span>
                 </div>
-                <div class="text-xs text-slate-400 mt-0.5 truncate max-w-[240px]">
+                <div class="text-xs text-slate-400 mt-0.5 truncate max-w-[260px]">
                   {{
                     [item.maritalStatus, item.education, item.occupation].filter(Boolean).join(' / ') ||
                     '未填更多基础信息'
@@ -636,8 +854,47 @@ onMounted(() => {
                 </div>
               </td>
 
-              <td class="py-3.5 px-3">
+              <td class="py-3.5 px-3 space-y-1">
                 <StatusBadge :status="item.status" :is-collision="item.isCollision" />
+
+                <!-- Subtle Commission Summary -->
+                <div
+                  v-if="item.dealAmount > 0 || item.commissionAmount > 0"
+                  class="flex items-center gap-1.5 flex-wrap text-[11px] tabular-nums"
+                >
+                  <span
+                    v-if="item.dealAmount > 0"
+                    class="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-medium"
+                  >
+                    成交 {{ formatMoney(item.dealAmount) }}
+                  </span>
+                  <span
+                    v-if="item.commissionAmount > 0"
+                    class="inline-flex items-center px-1.5 py-0.5 rounded font-semibold"
+                    :class="
+                      item.status === 'settled'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : 'bg-amber-50 text-amber-800'
+                    "
+                  >
+                    提成 {{ formatMoney(item.commissionAmount) }}
+                  </span>
+                </div>
+
+                <!-- Next Follow-up Date Chip -->
+                <div v-if="item.nextFollowUpAt">
+                  <span
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium ring-1 ring-inset tabular-nums"
+                    :class="
+                      isFollowUpDue(item.nextFollowUpAt)
+                        ? 'bg-amber-50 text-amber-800 ring-amber-600/25'
+                        : 'bg-sky-50 text-sky-700 ring-sky-600/20'
+                    "
+                  >
+                    <CalendarClock class="w-2.5 h-2.5" />
+                    下次跟进 {{ item.nextFollowUpAt }}
+                  </span>
+                </div>
               </td>
 
               <td class="py-3.5 px-3 text-center">
@@ -727,18 +984,37 @@ onMounted(() => {
                   :status="detail.status"
                   :is-collision="detail.isCollision"
                 />
+                <span
+                  v-if="detail?.guestPublicVisible"
+                  class="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-teal-50 text-teal-700 ring-1 ring-inset ring-teal-600/20 text-[11px] font-medium"
+                >
+                  <Sparkles class="w-3 h-3" />
+                  可公开嘉宾
+                </span>
               </div>
               <p v-if="detail" class="text-xs text-slate-500 mt-0.5">
                 提交时间：{{ formatDateTime(detail.createdAt) }}
               </p>
             </div>
-            <button
-              type="button"
-              class="p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
-              @click="closeDrawer"
-            >
-              <X class="w-5 h-5" />
-            </button>
+
+            <div class="flex items-center gap-2 shrink-0">
+              <button
+                v-if="detail"
+                type="button"
+                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition"
+                @click="profileEditOpen = true"
+              >
+                <Pencil class="w-3.5 h-3.5" />
+                补录/编辑档案
+              </button>
+              <button
+                type="button"
+                class="p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                @click="closeDrawer"
+              >
+                <X class="w-5 h-5" />
+              </button>
+            </div>
           </div>
 
           <!-- Drawer Scrollable Body -->
@@ -903,10 +1179,13 @@ onMounted(() => {
                 </div>
               </div>
 
-              <!-- Admin Commission Status & Note Update -->
-              <div class="bg-white rounded-2xl border border-rose-200/80 p-4 space-y-3.5">
-                <div class="flex items-center justify-between">
-                  <h3 class="text-sm font-semibold text-slate-900">管理员提成状态与内部备注</h3>
+              <!-- Admin Status, Deal & Commission Accounting Card -->
+              <div class="bg-white rounded-2xl border border-rose-200/80 p-4 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <Coins class="w-4 h-4 text-rose-600" />
+                    <h3 class="text-sm font-semibold text-slate-900">状态、成交与提成核算</h3>
+                  </div>
                   <span class="text-[11px] text-rose-600 font-medium">含「已结提成」终审权限</span>
                 </div>
 
@@ -923,15 +1202,114 @@ onMounted(() => {
                     </select>
                   </div>
 
-                  <div class="sm:col-span-2">
-                    <label class="block text-xs font-medium text-slate-600 mb-1">管理员内部备注（仅管理员可见）</label>
-                    <textarea
-                      v-model="editAdminNote"
-                      rows="2"
-                      placeholder="可记录提成核算金额、结算打款日期、核实结论等..."
+                  <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1">结算批次 / 单号</label>
+                    <input
+                      v-model="editSettlementBatch"
+                      type="text"
+                      maxlength="60"
+                      placeholder="例如：2026-12月结"
                       class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
                     />
                   </div>
+                </div>
+
+                <!-- Deal & Commission Numeric Fields -->
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1">
+                      成交合同金额 (元)
+                    </label>
+                    <input
+                      v-model.number="editDealAmount"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="0.00"
+                      class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                      @input="handleDealOrRateInput"
+                    />
+                  </div>
+
+                  <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1">
+                      提成比例 (%)
+                    </label>
+                    <input
+                      v-model.number="editCommissionRate"
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.1"
+                      placeholder="如 15"
+                      class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                      @input="handleDealOrRateInput"
+                    />
+                  </div>
+
+                  <div>
+                    <div class="flex items-center justify-between gap-1 mb-1">
+                      <label class="text-xs font-medium text-slate-600">应发提成金额 (元)</label>
+                      <button
+                        v-if="autoCalculatedCommission !== null"
+                        type="button"
+                        class="inline-flex items-center gap-0.5 text-[11px] font-medium text-rose-600 hover:text-rose-700 hover:underline"
+                        @click="applyAutoCalculatedCommission"
+                      >
+                        <Calculator class="w-3 h-3" />
+                        按比例计算
+                      </button>
+                    </div>
+                    <input
+                      v-model.number="editCommissionAmount"
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder="0.00"
+                      class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold text-rose-700 tabular-nums focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                      @input="handleCommissionManualInput"
+                    />
+                  </div>
+                </div>
+
+                <!-- Live Financial Hint & Settled Timestamp -->
+                <div
+                  class="rounded-xl bg-slate-50 border border-slate-200/70 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                >
+                  <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-600 tabular-nums">
+                    <span>
+                      合同额：<strong class="text-slate-900">{{ formatMoney(editDealAmount) }}</strong>
+                    </span>
+                    <span>
+                      应发提成：<strong class="text-rose-700">{{ formatMoney(editCommissionAmount) }}</strong>
+                    </span>
+                    <span
+                      v-if="hasCommissionCalcDiff && autoCalculatedCommission !== null"
+                      class="text-amber-700"
+                    >
+                      （当前为手动固定额，按比例参考 {{ formatMoney(autoCalculatedCommission) }}）
+                    </span>
+                  </div>
+
+                  <div v-if="detail.settledAt" class="inline-flex items-center gap-1 text-emerald-700 font-medium shrink-0 tabular-nums">
+                    <BadgeCheck class="w-3.5 h-3.5" />
+                    结算时间：{{ formatDateTime(detail.settledAt) }}
+                  </div>
+                  <div v-else-if="editStatus === 'settled'" class="text-amber-700 shrink-0">
+                    保存后将自动写入结算打款时间
+                  </div>
+                </div>
+
+                <div>
+                  <label class="block text-xs font-medium text-slate-600 mb-1">
+                    管理员备注（仅管理员可见）
+                  </label>
+                  <textarea
+                    v-model="editAdminNote"
+                    rows="2"
+                    placeholder="可记录核实结论、特殊提成约定、打款凭证说明等..."
+                    class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                  />
                 </div>
 
                 <div class="flex justify-end">
@@ -939,17 +1317,29 @@ onMounted(() => {
                     type="button"
                     :disabled="savingDetail"
                     class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold transition"
-                    @click="handleSaveStatusAndNote"
+                    @click="handleSaveStatusAndCommission"
                   >
-                    <Save class="w-3.5 h-3.5" />
-                    {{ savingDetail ? '保存中...' : '保存状态与备注' }}
+                    <Loader2 v-if="savingDetail" class="w-3.5 h-3.5 animate-spin" />
+                    <Save v-else class="w-3.5 h-3.5" />
+                    {{ savingDetail ? '保存中...' : '保存状态与提成核算' }}
                   </button>
                 </div>
               </div>
 
               <!-- Core Customer Info -->
-              <div class="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3">
-                <h3 class="text-sm font-semibold text-slate-900">客户基础档案</h3>
+              <div class="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3.5">
+                <div class="flex items-center justify-between gap-2">
+                  <h3 class="text-sm font-semibold text-slate-900">客户基础档案</h3>
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 text-xs font-medium text-rose-600 hover:text-rose-700 hover:underline"
+                    @click="profileEditOpen = true"
+                  >
+                    <Pencil class="w-3 h-3" />
+                    编辑资料
+                  </button>
+                </div>
+
                 <div class="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-3 text-sm">
                   <div>
                     <div class="text-xs text-slate-400">性别 / 年龄</div>
@@ -1008,6 +1398,77 @@ onMounted(() => {
                     <div class="text-xs text-slate-400">年收入区间</div>
                     <div class="font-medium text-slate-800 mt-0.5">{{ detail.annualIncome || '-' }}</div>
                   </div>
+                  <div>
+                    <div class="text-xs text-slate-400">购房情况</div>
+                    <div class="font-medium text-slate-800 mt-0.5">{{ detail.housingStatus || '-' }}</div>
+                  </div>
+                  <div>
+                    <div class="text-xs text-slate-400">购车情况</div>
+                    <div class="font-medium text-slate-800 mt-0.5">{{ detail.carStatus || '-' }}</div>
+                  </div>
+                  <div class="col-span-2 sm:col-span-1">
+                    <div class="text-xs text-slate-400">下次计划跟进</div>
+                    <div class="mt-0.5">
+                      <span
+                        v-if="detail.nextFollowUpAt"
+                        class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium ring-1 ring-inset tabular-nums"
+                        :class="
+                          isFollowUpDue(detail.nextFollowUpAt)
+                            ? 'bg-amber-50 text-amber-800 ring-amber-600/25'
+                            : 'bg-sky-50 text-sky-700 ring-sky-600/20'
+                        "
+                      >
+                        <CalendarClock class="w-3 h-3" />
+                        {{ detail.nextFollowUpAt }}
+                      </span>
+                      <span v-else class="text-sm text-slate-400">未设置</span>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Guest Public Showcase Metadata -->
+                <div class="pt-3 border-t border-slate-100 space-y-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="text-xs font-medium text-slate-500 flex items-center gap-1.5">
+                      <Sparkles class="w-3.5 h-3.5 text-teal-600" />
+                      嘉宾公开展示配置
+                    </div>
+                    <span
+                      class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium ring-1 ring-inset"
+                      :class="
+                        detail.guestPublicVisible
+                          ? 'bg-teal-50 text-teal-700 ring-teal-600/20'
+                          : 'bg-slate-100 text-slate-500 ring-slate-500/20'
+                      "
+                    >
+                      {{ detail.guestPublicVisible ? '允许脱敏公开展示' : '仅内部红娘可见' }}
+                    </span>
+                  </div>
+
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <div class="rounded-xl bg-slate-50 px-3 py-2">
+                      <span class="text-slate-400">嘉宾昵称：</span>
+                      <span class="font-medium text-slate-800">
+                        {{ detail.guestNickname || '未设置' }}
+                      </span>
+                    </div>
+                    <div class="rounded-xl bg-slate-50 px-3 py-2 flex items-start gap-1.5 flex-wrap">
+                      <span class="text-slate-400 inline-flex items-center gap-1 shrink-0">
+                        <Tag class="w-3 h-3" />
+                        标签：
+                      </span>
+                      <template v-if="detail.guestTags && detail.guestTags.length">
+                        <span
+                          v-for="tag in detail.guestTags"
+                          :key="tag"
+                          class="inline-flex items-center px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[11px] font-medium text-slate-700"
+                        >
+                          {{ tag }}
+                        </span>
+                      </template>
+                      <span v-else class="text-slate-400">暂无标签</span>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="pt-2 border-t border-slate-100">
@@ -1023,6 +1484,16 @@ onMounted(() => {
                     {{ detail.matchmakerNote }}
                   </p>
                 </div>
+              </div>
+
+              <!-- Follow-up Timeline -->
+              <div class="bg-white rounded-2xl border border-slate-200/80 p-4">
+                <FollowupTimeline
+                  :key="detail.id"
+                  :submission-id="detail.id"
+                  mode="admin"
+                  @added="handleFollowupAdded"
+                />
               </div>
 
               <!-- Extra Question Answers -->
@@ -1047,11 +1518,20 @@ onMounted(() => {
 
               <!-- Authenticated Photos -->
               <div class="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3">
-                <div class="flex items-center justify-between">
+                <div class="flex items-center justify-between gap-2">
                   <h3 class="text-sm font-semibold text-slate-900">
                     个人生活照（{{ detail.photos?.length ?? detail.photoCount }} 张）
                   </h3>
-                  <span class="text-xs text-slate-400">点击缩略图查看高清原图</span>
+                  <div class="flex items-center gap-3">
+                    <span class="text-xs text-slate-400 hidden sm:inline">点击缩略图查看高清原图</span>
+                    <button
+                      type="button"
+                      class="text-xs font-medium text-rose-600 hover:text-rose-700 hover:underline"
+                      @click="profileEditOpen = true"
+                    >
+                      补传/管理照片
+                    </button>
+                  </div>
                 </div>
                 <div
                   v-if="detailLoading && detail.photos === undefined"
@@ -1137,6 +1617,16 @@ onMounted(() => {
         </div>
       </div>
     </Teleport>
+
+    <!-- ==================== Profile Edit Modal ==================== -->
+    <ProfileEditModal
+      :open="profileEditOpen"
+      :submission="detail"
+      mode="admin"
+      :max-photos="maxPhotos"
+      @close="profileEditOpen = false"
+      @saved="handleProfileSaved"
+    />
 
     <!-- ==================== Manual Reassign Ownership Modal ==================== -->
     <Teleport to="body">

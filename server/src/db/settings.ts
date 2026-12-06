@@ -1,18 +1,27 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { AppConfig } from '../config.js';
-import type { SystemSettings } from '../types.js';
+import type { SystemSettings, WebhookType } from '../types.js';
 import { AppError } from '../utils/errors.js';
+import { VALID_WEBHOOK_TYPES, validateWebhookUrl } from '../utils/webhook.js';
+
+export const DEFAULT_ORG_NAME = '非诚勿扰婚恋';
+export const LEGACY_DEFAULT_ORG_NAME = '良缘婚恋工作室';
 
 export function seedDefaultSettings(db: DatabaseSync, config: AppConfig): void {
   const now = new Date().toISOString();
   const defaults: Array<[string, string]> = [
-    ['org_name', '良缘婚恋工作室'],
+    ['org_name', DEFAULT_ORG_NAME],
     ['protection_days', '90'],
     ['disabled_qr_policy', 'fallback_admin'],
     ['max_photos', '5'],
     ['storage_warn_percent', String(config.storageWarnPercent)],
     ['storage_critical_percent', String(config.storageCriticalPercent)],
     ['storage_block_percent', String(config.storageBlockPercent)],
+    ['webhook_enabled', '0'],
+    ['webhook_type', 'wecom'],
+    ['webhook_url', ''],
+    ['webhook_notify_collision', '1'],
+    ['daily_reveal_limit', '30'],
   ];
 
   const stmt = db.prepare(
@@ -45,14 +54,23 @@ export function getSystemSettings(db: DatabaseSync, config: AppConfig): SystemSe
   const disabledQrPolicy: 'reject' | 'fallback_admin' =
     rawPolicy === 'reject' ? 'reject' : 'fallback_admin';
 
+  const rawWebhookType = map.get('webhook_type') as WebhookType | undefined;
+  const webhookType: WebhookType =
+    rawWebhookType && VALID_WEBHOOK_TYPES.has(rawWebhookType) ? rawWebhookType : 'wecom';
+
   return {
-    orgName: map.get('org_name') || '良缘婚恋工作室',
+    orgName: map.get('org_name') || DEFAULT_ORG_NAME,
     protectionDays: parseNum('protection_days', 90),
     disabledQrPolicy,
     maxPhotos: parseNum('max_photos', 5),
     storageWarnPercent: parseNum('storage_warn_percent', config.storageWarnPercent),
     storageCriticalPercent: parseNum('storage_critical_percent', config.storageCriticalPercent),
     storageBlockPercent: parseNum('storage_block_percent', config.storageBlockPercent),
+    webhookEnabled: map.get('webhook_enabled') === '1',
+    webhookType,
+    webhookUrl: map.get('webhook_url') || '',
+    webhookNotifyCollision: map.get('webhook_notify_collision') !== '0',
+    dailyRevealLimit: Math.max(0, Math.floor(parseNum('daily_reveal_limit', 30))),
   };
 }
 
@@ -115,6 +133,45 @@ export function updateSystemSettings(
     );
   }
 
+  const webhookEnabled =
+    input.webhookEnabled !== undefined ? Boolean(input.webhookEnabled) : current.webhookEnabled;
+
+  const webhookType =
+    input.webhookType !== undefined ? input.webhookType : current.webhookType;
+  if (!VALID_WEBHOOK_TYPES.has(webhookType)) {
+    throw new AppError(
+      400,
+      'INVALID_SETTINGS',
+      'Webhook 类型仅支持 wecom、dingtalk、feishu 或 custom'
+    );
+  }
+
+  const webhookUrl =
+    input.webhookUrl !== undefined ? String(input.webhookUrl).trim() : current.webhookUrl;
+  if (webhookEnabled && !webhookUrl) {
+    throw new AppError(400, 'INVALID_SETTINGS', '开启 Webhook 通知时必须填写 Webhook 地址');
+  }
+  if (webhookUrl !== '') {
+    validateWebhookUrl(webhookUrl, config.nodeEnv === 'test');
+  }
+
+  const webhookNotifyCollision =
+    input.webhookNotifyCollision !== undefined
+      ? Boolean(input.webhookNotifyCollision)
+      : current.webhookNotifyCollision;
+
+  const dailyRevealLimit =
+    input.dailyRevealLimit !== undefined
+      ? Number(input.dailyRevealLimit)
+      : current.dailyRevealLimit;
+  if (!Number.isInteger(dailyRevealLimit) || dailyRevealLimit < 0 || dailyRevealLimit > 5000) {
+    throw new AppError(
+      400,
+      'INVALID_SETTINGS',
+      '红娘单日明文查看上限须为 0~5000 之间的整数（0 表示不限制）'
+    );
+  }
+
   const now = new Date().toISOString();
   const pairs: Array<[string, string]> = [
     ['org_name', orgName],
@@ -124,6 +181,11 @@ export function updateSystemSettings(
     ['storage_warn_percent', String(storageWarnPercent)],
     ['storage_critical_percent', String(storageCriticalPercent)],
     ['storage_block_percent', String(storageBlockPercent)],
+    ['webhook_enabled', webhookEnabled ? '1' : '0'],
+    ['webhook_type', webhookType],
+    ['webhook_url', webhookUrl],
+    ['webhook_notify_collision', webhookNotifyCollision ? '1' : '0'],
+    ['daily_reveal_limit', String(dailyRevealLimit)],
   ];
 
   const stmt = db.prepare(

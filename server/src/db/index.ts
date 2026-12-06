@@ -4,7 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 import type { AppConfig } from '../config.js';
 import { generateQrCode, hashPassword } from '../utils/crypto.js';
 import { getDefaultFormConfig } from '../utils/formConfig.js';
-import { seedDefaultSettings } from './settings.js';
+import {
+  DEFAULT_ORG_NAME,
+  LEGACY_DEFAULT_ORG_NAME,
+  seedDefaultSettings,
+} from './settings.js';
 
 const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS users (
@@ -72,6 +76,17 @@ CREATE TABLE IF NOT EXISTS submissions (
   annual_income TEXT NOT NULL DEFAULT '',
   marital_status TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT '',
+  housing_status TEXT NOT NULL DEFAULT '',
+  car_status TEXT NOT NULL DEFAULT '',
+  guest_public_visible INTEGER NOT NULL DEFAULT 0,
+  guest_nickname TEXT NOT NULL DEFAULT '',
+  guest_tags_json TEXT NOT NULL DEFAULT '[]',
+  next_follow_up_at TEXT NOT NULL DEFAULT '',
+  deal_amount_fen INTEGER NOT NULL DEFAULT 0,
+  commission_rate REAL NOT NULL DEFAULT 0,
+  commission_amount_fen INTEGER NOT NULL DEFAULT 0,
+  settled_at TEXT NOT NULL DEFAULT '',
+  settlement_batch TEXT NOT NULL DEFAULT '',
   partner_expectation TEXT NOT NULL DEFAULT '',
   extra_answers_json TEXT NOT NULL DEFAULT '[]',
   matchmaker_note TEXT NOT NULL DEFAULT '',
@@ -104,6 +119,18 @@ CREATE TABLE IF NOT EXISTS submission_photos (
 
 CREATE INDEX IF NOT EXISTS idx_photos_submission_id ON submission_photos(submission_id);
 
+CREATE TABLE IF NOT EXISTS submission_followups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+  operator_user_id INTEGER NOT NULL REFERENCES users(id),
+  category TEXT NOT NULL DEFAULT 'contact' CHECK(category IN ('contact','verify','match','meetup','deal','other')),
+  content TEXT NOT NULL,
+  next_follow_up_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_followups_submission ON submission_followups(submission_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS ownership_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   submission_id INTEGER REFERENCES submissions(id) ON DELETE SET NULL,
@@ -117,7 +144,64 @@ CREATE TABLE IF NOT EXISTS ownership_logs (
 
 CREATE INDEX IF NOT EXISTS idx_ownership_logs_submission ON ownership_logs(submission_id);
 CREATE INDEX IF NOT EXISTS idx_ownership_logs_created_at ON ownership_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_ownership_logs_action_op_created ON ownership_logs(action, operator_user_id, created_at);
 `;
+
+const V11_SUBMISSION_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+  ['housing_status', "TEXT NOT NULL DEFAULT ''"],
+  ['car_status', "TEXT NOT NULL DEFAULT ''"],
+  ['guest_public_visible', 'INTEGER NOT NULL DEFAULT 0'],
+  ['guest_nickname', "TEXT NOT NULL DEFAULT ''"],
+  ['guest_tags_json', "TEXT NOT NULL DEFAULT '[]'"],
+  ['next_follow_up_at', "TEXT NOT NULL DEFAULT ''"],
+  ['deal_amount_fen', 'INTEGER NOT NULL DEFAULT 0'],
+  ['commission_rate', 'REAL NOT NULL DEFAULT 0'],
+  ['commission_amount_fen', 'INTEGER NOT NULL DEFAULT 0'],
+  ['settled_at', "TEXT NOT NULL DEFAULT ''"],
+  ['settlement_batch', "TEXT NOT NULL DEFAULT ''"],
+];
+
+/**
+ * Idempotent production migration runner for existing SQLite databases (v1.0 -> v1.1+).
+ * Safe to invoke on every startup without losing any existing rows or custom settings.
+ */
+export function runMigrations(db: DatabaseSync): void {
+  const existingCols = new Set(
+    (
+      db.prepare(`PRAGMA table_info(submissions)`).all() as Array<{ name: string }>
+    ).map((r) => String(r.name))
+  );
+
+  for (const [colName, colDef] of V11_SUBMISSION_COLUMNS) {
+    if (!existingCols.has(colName)) {
+      db.exec(`ALTER TABLE submissions ADD COLUMN ${colName} ${colDef};`);
+    }
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS submission_followups (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE,
+      operator_user_id INTEGER NOT NULL REFERENCES users(id),
+      category TEXT NOT NULL DEFAULT 'contact' CHECK(category IN ('contact','verify','match','meetup','deal','other')),
+      content TEXT NOT NULL,
+      next_follow_up_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_followups_submission
+      ON submission_followups(submission_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ownership_logs_action_op_created
+      ON ownership_logs(action, operator_user_id, created_at);
+  `);
+
+  // One-time seamless branding update: migrate untouched legacy default org name only
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE system_settings
+     SET value = ?, updated_at = ?
+     WHERE key = 'org_name' AND value = ?`
+  ).run(DEFAULT_ORG_NAME, now, LEGACY_DEFAULT_ORG_NAME);
+}
 
 export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
@@ -156,7 +240,10 @@ export async function initDatabase(config: AppConfig): Promise<DatabaseSync> {
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA_SQL);
 
-  // Always ensure default settings keys exist
+  // Idempotent migrations for pre-existing live v1.0 databases
+  runMigrations(db);
+
+  // Always ensure default settings keys (including V1.1 keys) exist
   seedDefaultSettings(db, config);
 
   // Seed initial admin user ONLY when users table is completely empty

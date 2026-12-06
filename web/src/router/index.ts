@@ -88,6 +88,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '全量客户与提成' },
       },
       {
+        path: 'audit',
+        name: 'admin-audit',
+        component: () => import('@/views/admin/AuditLogsView.vue'),
+        meta: { title: '防飞单安全审计中心' },
+      },
+      {
         path: 'storage',
         name: 'AdminStorage',
         component: () => import('@/views/admin/StorageAndSettings.vue'),
