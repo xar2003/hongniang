@@ -1,0 +1,144 @@
+import type {
+  AuthUser,
+  ExtraAnswerItem,
+  OwnershipAction,
+  OwnershipLogItem,
+  SubmissionItem,
+  SubmissionPhotoMeta,
+  SubmissionRow,
+  UserRow,
+} from '../types.js';
+
+export function mapUserRowToAuthUser(row: UserRow): AuthUser {
+  return {
+    id: Number(row.id),
+    username: String(row.username),
+    role: row.role,
+    displayName: String(row.display_name),
+    phone: String(row.phone ?? ''),
+    qrCode: String(row.qr_code),
+    isActive: Number(row.is_active) === 1,
+    mustChangePassword: Number(row.must_change_password) === 1,
+    createdAt: String(row.created_at),
+  };
+}
+
+export function parseExtraAnswers(rawJson: string | null | undefined): ExtraAnswerItem[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x) => x && typeof x === 'object')
+      .map((x) => ({
+        id: String(x.id ?? ''),
+        label: String(x.label ?? ''),
+        type: String(x.type ?? 'text'),
+        value: Array.isArray(x.value) ? x.value.map((v: unknown) => String(v)) : String(x.value ?? ''),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function mapSubmissionRow(
+  row: SubmissionRow,
+  photos?: SubmissionPhotoMeta[],
+  ownershipLogs?: OwnershipLogItem[]
+): SubmissionItem {
+  const item: SubmissionItem = {
+    id: Number(row.id),
+    ownerMatchmakerId: Number(row.owner_matchmaker_id),
+    ownerMatchmakerName: String(row.owner_display_name ?? ''),
+    sourceMatchmakerId: Number(row.source_matchmaker_id),
+    sourceMatchmakerName: String(row.source_display_name ?? ''),
+    status: row.status,
+    isCollision: Number(row.is_collision) === 1,
+    collisionNote: String(row.collision_note ?? ''),
+    lockedUntil: String(row.locked_until),
+    fullName: String(row.full_name),
+    gender: row.gender,
+    birthYear: row.birth_year !== null && row.birth_year !== undefined ? Number(row.birth_year) : null,
+    birthDate: String(row.birth_date ?? ''),
+    age: row.age !== null && row.age !== undefined ? Number(row.age) : null,
+    phoneMasked: String(row.phone_masked),
+    wechat: String(row.wechat ?? ''),
+    idCardMasked: String(row.id_card_masked ?? ''),
+    idCardVerifiedFormat: Number(row.id_card_verified_format) === 1,
+    idCardRegion: String(row.id_card_region ?? ''),
+    heightCm: row.height_cm !== null && row.height_cm !== undefined ? Number(row.height_cm) : null,
+    weightKg: row.weight_kg !== null && row.weight_kg !== undefined ? Number(row.weight_kg) : null,
+    education: String(row.education ?? ''),
+    occupation: String(row.occupation ?? ''),
+    annualIncome: String(row.annual_income ?? ''),
+    maritalStatus: String(row.marital_status ?? ''),
+    city: String(row.city ?? ''),
+    partnerExpectation: String(row.partner_expectation ?? ''),
+    extraAnswers: parseExtraAnswers(row.extra_answers_json),
+    matchmakerNote: String(row.matchmaker_note ?? ''),
+    adminNote: String(row.admin_note ?? ''),
+    photoCount: photos ? photos.length : Number(row.photo_count ?? 0),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+
+  if (photos !== undefined) {
+    item.photos = photos;
+  }
+  if (ownershipLogs !== undefined) {
+    item.ownershipLogs = ownershipLogs;
+  }
+
+  return item;
+}
+
+export function mapPhotoRow(row: {
+  id: string;
+  size_bytes: number;
+  sort_order: number;
+  created_at: string;
+}): SubmissionPhotoMeta {
+  return {
+    id: String(row.id),
+    sizeBytes: Number(row.size_bytes),
+    sortOrder: Number(row.sort_order),
+    createdAt: String(row.created_at),
+  };
+}
+
+export function mapOwnershipLogRow(row: {
+  id: number;
+  submission_id: number | null;
+  action: string;
+  from_matchmaker_id: number | null;
+  from_display_name?: string | null;
+  to_matchmaker_id: number | null;
+  to_display_name?: string | null;
+  operator_user_id: number | null;
+  operator_display_name?: string | null;
+  reason: string;
+  created_at: string;
+}): OwnershipLogItem {
+  return {
+    id: Number(row.id),
+    submissionId: row.submission_id !== null && row.submission_id !== undefined ? Number(row.submission_id) : null,
+    action: String(row.action) as OwnershipAction,
+    fromMatchmakerId:
+      row.from_matchmaker_id !== null && row.from_matchmaker_id !== undefined
+        ? Number(row.from_matchmaker_id)
+        : null,
+    fromMatchmakerName: row.from_display_name ? String(row.from_display_name) : undefined,
+    toMatchmakerId:
+      row.to_matchmaker_id !== null && row.to_matchmaker_id !== undefined
+        ? Number(row.to_matchmaker_id)
+        : null,
+    toMatchmakerName: row.to_display_name ? String(row.to_display_name) : undefined,
+    operatorUserId:
+      row.operator_user_id !== null && row.operator_user_id !== undefined
+        ? Number(row.operator_user_id)
+        : null,
+    operatorName: row.operator_display_name ? String(row.operator_display_name) : undefined,
+    reason: String(row.reason ?? ''),
+    createdAt: String(row.created_at),
+  };
+}

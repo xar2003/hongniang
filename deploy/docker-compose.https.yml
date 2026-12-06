@@ -1,0 +1,40 @@
+# HTTPS 自动证书叠加配置（需先在根目录 .env 中设置 DOMAIN=你的域名 及 PUBLIC_BASE_URL=https://你的域名）
+# 启动命令：
+#   docker compose --env-file .env -f deploy/docker-compose.yml -f deploy/docker-compose.https.yml up -d --build
+
+services:
+  app:
+    # 清除基础编排的宿主机 80 端口映射，仅在 Docker 内网暴露 3000 给 Caddy 反向代理
+    ports: !reset []
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: hongniang-caddy
+    restart: unless-stopped
+    depends_on:
+      - app
+    env_file:
+      - ../.env
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    mem_limit: 256m
+    memswap_limit: 384m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:

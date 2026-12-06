@@ -1,0 +1,36 @@
+# BuildKit Dockerfile-scoped ignore rules (deploy/Dockerfile.dockerignore)
+# Keeps build context tiny and prevents secrets/runtime data from entering image layers.
+
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+
+node_modules
+**/node_modules
+server/dist
+web/dist
+*.tsbuildinfo
+
+data
+server/data
+uploads
+server/uploads
+backups
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+logs
+*.log
+npm-debug.log*
+
+docs
+README.md
+.vscode
+.idea
+.DS_Store
+Thumbs.db

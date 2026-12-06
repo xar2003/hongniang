@@ -1,0 +1,1248 @@
+<script setup lang="ts">
+import { ref, computed, watch, onMounted } from 'vue';
+import { useRoute } from 'vue-router';
+import {
+  Search,
+  RotateCcw,
+  Eye,
+  EyeOff,
+  Copy,
+  Check,
+  X,
+  ShieldCheck,
+  ShieldAlert,
+  Image as ImageIcon,
+  ArrowRightLeft,
+  Clock,
+  ChevronLeft,
+  ChevronRight,
+  Save,
+  CheckCircle2,
+  AlertCircle,
+  UserCheck,
+  Lock,
+  Loader2,
+  ArrowRight,
+} from 'lucide-vue-next';
+import { apiGet, apiPost, apiPatch, ApiError, formatDateTime } from '@/api/client';
+import StatusBadge from '@/components/StatusBadge.vue';
+import PhotoLightbox from '@/components/PhotoLightbox.vue';
+import {
+  STATUS_LABELS,
+  type SubmissionItem,
+  type SubmissionStatus,
+  type PaginatedResponse,
+  type MatchmakerAdminItem,
+  type OwnershipLogItem,
+} from '@/types';
+
+const route = useRoute();
+
+const ALL_STATUSES: SubmissionStatus[] = [
+  'new',
+  'verified',
+  'matched',
+  'deal',
+  'settled',
+  'invalid',
+];
+
+// Toast
+const toastMsg = ref('');
+const toastType = ref<'success' | 'error'>('success');
+let toastTimer: number | undefined;
+
+function showToast(msg: string, type: 'success' | 'error' = 'success') {
+  toastMsg.value = msg;
+  toastType.value = type;
+  if (toastTimer) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastMsg.value = '';
+  }, 3200);
+}
+
+const copiedKey = ref('');
+async function copyText(text: string, key: string, label = '已复制到剪贴板') {
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    copiedKey.value = key;
+    showToast(label);
+    window.setTimeout(() => {
+      if (copiedKey.value === key) copiedKey.value = '';
+    }, 1800);
+  } catch {
+    showToast('复制失败，请手动复制', 'error');
+  }
+}
+
+// Matchmakers list for filters & reassign
+const matchmakers = ref<MatchmakerAdminItem[]>([]);
+
+async function loadMatchmakers() {
+  try {
+    const res = await apiGet<{ items: MatchmakerAdminItem[] }>('/api/admin/matchmakers');
+    matchmakers.value = res.items || [];
+  } catch {
+    // ignore silently; filters still usable
+  }
+}
+
+// Filters & Pagination
+const filters = ref({
+  keyword: '',
+  ownerId: '',
+  status: '' as '' | SubmissionStatus,
+  isCollision: '' as '' | 'true' | 'false',
+  dateFrom: '',
+  dateTo: '',
+});
+
+const page = ref(1);
+const pageSize = ref(20);
+const total = ref(0);
+const items = ref<SubmissionItem[]>([]);
+const listLoading = ref(false);
+const listError = ref('');
+
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)));
+
+async function loadSubmissions(resetPage = false) {
+  if (resetPage) page.value = 1;
+  listLoading.value = true;
+  listError.value = '';
+  try {
+    const res = await apiGet<PaginatedResponse<SubmissionItem>>('/api/admin/submissions', {
+      page: page.value,
+      pageSize: pageSize.value,
+      keyword: filters.value.keyword.trim() || undefined,
+      ownerId: filters.value.ownerId || undefined,
+      status: filters.value.status || undefined,
+      isCollision: filters.value.isCollision || undefined,
+      dateFrom: filters.value.dateFrom || undefined,
+      dateTo: filters.value.dateTo || undefined,
+    });
+    items.value = res.items || [];
+    total.value = res.total || 0;
+  } catch (err) {
+    listError.value = err instanceof ApiError ? err.message : '加载客户列表失败';
+  } finally {
+    listLoading.value = false;
+  }
+}
+
+function handleSearch() {
+  void loadSubmissions(true);
+}
+
+function handleResetFilters() {
+  filters.value = {
+    keyword: '',
+    ownerId: '',
+    status: '',
+    isCollision: '',
+    dateFrom: '',
+    dateTo: '',
+  };
+  void loadSubmissions(true);
+}
+
+function goToPage(nextPage: number) {
+  if (nextPage < 1 || nextPage > totalPages.value || nextPage === page.value) return;
+  page.value = nextPage;
+  void loadSubmissions(false);
+}
+
+// ==================== Detail Drawer ====================
+type SubmissionDetailResponse = SubmissionItem | { item: SubmissionItem };
+
+function unwrapSubmission(res: SubmissionDetailResponse): SubmissionItem {
+  return 'item' in res && res.item ? res.item : (res as SubmissionItem);
+}
+
+const drawerOpen = ref(false);
+const detailLoading = ref(false);
+const detailError = ref('');
+const detail = ref<SubmissionItem | null>(null);
+
+// Reveal PII state
+const revealing = ref(false);
+const revealedPii = ref<{ phone: string; idCard: string } | null>(null);
+
+// Admin update status & note
+const editStatus = ref<SubmissionStatus>('new');
+const editAdminNote = ref('');
+const savingDetail = ref(false);
+
+async function fetchSubmissionDetail(id: number, keepRevealed = false) {
+  detailLoading.value = true;
+  detailError.value = '';
+  if (!keepRevealed) {
+    revealedPii.value = null;
+  }
+  try {
+    const res = await apiGet<SubmissionDetailResponse>(`/api/admin/submissions/${id}`);
+    const data = unwrapSubmission(res);
+    detail.value = data;
+    editStatus.value = data.status;
+    editAdminNote.value = data.adminNote || '';
+  } catch (err) {
+    detailError.value = err instanceof ApiError ? err.message : '获取客户详情失败';
+  } finally {
+    detailLoading.value = false;
+  }
+}
+
+function openDetail(item: SubmissionItem) {
+  drawerOpen.value = true;
+  detail.value = item;
+  editStatus.value = item.status;
+  editAdminNote.value = item.adminNote || '';
+  revealedPii.value = null;
+  void fetchSubmissionDetail(item.id, false);
+}
+
+function closeDrawer() {
+  drawerOpen.value = false;
+  reassignModalOpen.value = false;
+}
+
+async function handleRevealPii() {
+  if (!detail.value || revealing.value) return;
+  revealing.value = true;
+  try {
+    const res = await apiPost<{ phone: string; idCard: string }>(
+      `/api/admin/submissions/${detail.value.id}/reveal`
+    );
+    revealedPii.value = {
+      phone: res.phone || '',
+      idCard: res.idCard || '',
+    };
+    showToast('已解锁明文手机号/身份证，本次操作已记入审计日志');
+    // Refresh detail silently to update audit timeline
+    await fetchSubmissionDetail(detail.value.id, true);
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : '查看明文信息失败', 'error');
+  } finally {
+    revealing.value = false;
+  }
+}
+
+async function handleSaveStatusAndNote() {
+  if (!detail.value || savingDetail.value) return;
+  savingDetail.value = true;
+  try {
+    await apiPatch<{ ok: true; item?: SubmissionItem }>(
+      `/api/admin/submissions/${detail.value.id}`,
+      {
+        status: editStatus.value,
+        adminNote: editAdminNote.value.trim(),
+      }
+    );
+    showToast(`客户 #${detail.value.id} 状态与管理员备注已更新`);
+    await Promise.all([
+      fetchSubmissionDetail(detail.value.id, Boolean(revealedPii.value)),
+      loadSubmissions(false),
+    ]);
+  } catch (err) {
+    showToast(err instanceof ApiError ? err.message : '保存失败，请重试', 'error');
+  } finally {
+    savingDetail.value = false;
+  }
+}
+
+// ==================== Reassign Modal ====================
+const reassignModalOpen = ref(false);
+const reassignSubmitting = ref(false);
+const reassignError = ref('');
+const reassignForm = ref({
+  toMatchmakerId: '' as string,
+  reason: '',
+  refreshProtection: false,
+});
+
+function openReassignModal() {
+  if (!detail.value) return;
+  reassignForm.value = {
+    toMatchmakerId: '',
+    reason: '',
+    refreshProtection: false,
+  };
+  reassignError.value = '';
+  reassignModalOpen.value = true;
+}
+
+async function submitReassign() {
+  if (!detail.value) return;
+  reassignError.value = '';
+  const targetId = Number(reassignForm.value.toMatchmakerId);
+  const reason = reassignForm.value.reason.trim();
+
+  if (!targetId) {
+    reassignError.value = '请选择要改派的目标红娘';
+    return;
+  }
+  if (targetId === detail.value.ownerMatchmakerId) {
+    reassignError.value = '目标红娘不能与当前归属红娘相同';
+    return;
+  }
+  if (!reason) {
+    reassignError.value = '请填写改派原因，以便提成对账审计留痕';
+    return;
+  }
+
+  reassignSubmitting.value = true;
+  try {
+    await apiPost(`/api/admin/submissions/${detail.value.id}/reassign`, {
+      toMatchmakerId: targetId,
+      reason,
+      refreshProtection: reassignForm.value.refreshProtection,
+    });
+    showToast('已成功改派提成归属并写入审计日志');
+    reassignModalOpen.value = false;
+    await Promise.all([
+      fetchSubmissionDetail(detail.value.id, Boolean(revealedPii.value)),
+      loadSubmissions(false),
+    ]);
+  } catch (err) {
+    reassignError.value = err instanceof ApiError ? err.message : '改派归属失败';
+  } finally {
+    reassignSubmitting.value = false;
+  }
+}
+
+// Ownership audit log formatting
+const LOG_ACTION_META: Record<
+  OwnershipLogItem['action'],
+  { label: string; dotClass: string; badgeClass: string }
+> = {
+  initial_bind: {
+    label: '首次扫码归属',
+    dotClass: 'bg-emerald-500',
+    badgeClass: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
+  },
+  collision_locked: {
+    label: '保护期撞单锁定',
+    dotClass: 'bg-orange-500',
+    badgeClass: 'bg-orange-50 text-orange-700 ring-orange-600/25',
+  },
+  expired_rebind: {
+    label: '超保护期重新归属',
+    dotClass: 'bg-sky-500',
+    badgeClass: 'bg-sky-50 text-sky-700 ring-sky-600/20',
+  },
+  admin_reassign: {
+    label: '管理员手动改派',
+    dotClass: 'bg-rose-600',
+    badgeClass: 'bg-rose-50 text-rose-700 ring-rose-600/25',
+  },
+  reveal_pii: {
+    label: '查看明文隐私',
+    dotClass: 'bg-violet-500',
+    badgeClass: 'bg-violet-50 text-violet-700 ring-violet-600/20',
+  },
+  cleanup_archive: {
+    label: '历史归档清理',
+    dotClass: 'bg-slate-500',
+    badgeClass: 'bg-slate-100 text-slate-600 ring-slate-500/20',
+  },
+};
+
+function getLogMeta(action: OwnershipLogItem['action']) {
+  return (
+    LOG_ACTION_META[action] || {
+      label: action,
+      dotClass: 'bg-slate-400',
+      badgeClass: 'bg-slate-100 text-slate-600 ring-slate-500/20',
+    }
+  );
+}
+
+function formatExtraValue(val: string | string[]): string {
+  if (Array.isArray(val)) return val.length ? val.join('、') : '-';
+  return val || '-';
+}
+
+function isProtectionActive(iso: string | undefined): boolean {
+  if (!iso) return false;
+  const ts = new Date(iso).getTime();
+  return !Number.isNaN(ts) && ts > Date.now();
+}
+
+watch(
+  () => route.query.ownerId,
+  (val) => {
+    if (typeof val === 'string' && val !== filters.value.ownerId) {
+      filters.value.ownerId = val;
+      void loadSubmissions(true);
+    }
+  }
+);
+
+onMounted(() => {
+  if (typeof route.query.ownerId === 'string') {
+    filters.value.ownerId = route.query.ownerId;
+  }
+  void loadMatchmakers();
+  void loadSubmissions(true);
+});
+</script>
+
+<template>
+  <div class="space-y-5">
+    <!-- Toast -->
+    <Teleport to="body">
+      <div
+        v-if="toastMsg"
+        class="fixed top-5 right-5 z-60 max-w-sm rounded-xl px-4 py-3 shadow-lg border text-sm font-medium flex items-center gap-2"
+        :class="
+          toastType === 'success'
+            ? 'bg-slate-900 text-white border-slate-800'
+            : 'bg-rose-600 text-white border-rose-700'
+        "
+      >
+        <CheckCircle2 v-if="toastType === 'success'" class="w-4 h-4 text-emerald-400 shrink-0" />
+        <AlertCircle v-else class="w-4 h-4 text-rose-100 shrink-0" />
+        <span>{{ toastMsg }}</span>
+      </div>
+    </Teleport>
+
+    <!-- Page Header -->
+    <div>
+      <h1 class="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">全量客户与提成管理</h1>
+      <p class="text-sm text-slate-500 mt-1">
+        支持按完整手机号/身份证号精确检索、审核提成结算状态、查看撞单保护期并留痕改派归属
+      </p>
+    </div>
+
+    <!-- Filter Bar -->
+    <form
+      class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs p-4 space-y-3"
+      @submit.prevent="handleSearch"
+    >
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+        <!-- Keyword -->
+        <div class="sm:col-span-2">
+          <label class="block text-xs font-medium text-slate-500 mb-1">关键词精确检索</label>
+          <div class="relative">
+            <Search class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              v-model="filters.keyword"
+              type="text"
+              placeholder="姓名 / 城市 / 完整手机号 / 完整身份证号"
+              class="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+            />
+          </div>
+        </div>
+
+        <!-- Owner Matchmaker -->
+        <div>
+          <label class="block text-xs font-medium text-slate-500 mb-1">提成归属红娘</label>
+          <select
+            v-model="filters.ownerId"
+            class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white focus:border-rose-500"
+          >
+            <option value="">全部归属红娘</option>
+            <option v-for="m in matchmakers" :key="m.id" :value="String(m.id)">
+              {{ m.displayName }}{{ !m.isActive ? ' (已停用)' : '' }}
+            </option>
+          </select>
+        </div>
+
+        <!-- Status -->
+        <div>
+          <label class="block text-xs font-medium text-slate-500 mb-1">跟进与提成状态</label>
+          <select
+            v-model="filters.status"
+            class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white focus:border-rose-500"
+          >
+            <option value="">全部状态</option>
+            <option v-for="st in ALL_STATUSES" :key="st" :value="st">
+              {{ STATUS_LABELS[st] }}
+            </option>
+          </select>
+        </div>
+
+        <!-- Collision Filter -->
+        <div>
+          <label class="block text-xs font-medium text-slate-500 mb-1">撞单筛选</label>
+          <select
+            v-model="filters.isCollision"
+            class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white focus:border-rose-500"
+          >
+            <option value="">全部线索</option>
+            <option value="true">仅看撞单记录</option>
+            <option value="false">仅看非撞单记录</option>
+          </select>
+        </div>
+
+        <!-- Page Size -->
+        <div>
+          <label class="block text-xs font-medium text-slate-500 mb-1">每页条数</label>
+          <select
+            v-model.number="pageSize"
+            class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white focus:border-rose-500"
+            @change="handleSearch"
+          >
+            <option :value="20">20 条 / 页</option>
+            <option :value="50">50 条 / 页</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="flex items-center gap-1.5 text-xs text-slate-500">
+            <span>提交日期：</span>
+            <input
+              v-model="filters.dateFrom"
+              type="date"
+              class="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white focus:border-rose-500"
+            />
+            <span class="text-slate-400">至</span>
+            <input
+              v-model="filters.dateTo"
+              type="date"
+              class="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700 bg-white focus:border-rose-500"
+            />
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-600 text-xs font-medium transition"
+            @click="handleResetFilters"
+          >
+            <RotateCcw class="w-3.5 h-3.5" />
+            重置筛选
+          </button>
+          <button
+            type="submit"
+            :disabled="listLoading"
+            class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold transition"
+          >
+            <Search class="w-3.5 h-3.5" />
+            查询客户
+          </button>
+        </div>
+      </div>
+    </form>
+
+    <!-- List Error -->
+    <div
+      v-if="listError"
+      class="rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-700 flex items-center justify-between"
+    >
+      <span>{{ listError }}</span>
+      <button type="button" class="text-xs font-semibold underline" @click="loadSubmissions(false)">
+        重试
+      </button>
+    </div>
+
+    <!-- Submissions Data Table -->
+    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
+      <div class="px-5 py-3 border-b border-slate-100 flex items-center justify-between text-xs text-slate-500">
+        <span>共检索到 <strong class="text-slate-900">{{ total }}</strong> 条客户登记记录</span>
+        <span>点击任意行或「详情」按钮可查看照片、明文联系信息与改派提成归属</span>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="w-full min-w-[1040px] text-left border-collapse">
+          <thead>
+            <tr class="bg-slate-50/90 border-b border-slate-200/80 text-xs font-semibold text-slate-600">
+              <th class="py-3 pl-5 pr-2 w-16">ID</th>
+              <th class="py-3 px-3">客户资料</th>
+              <th class="py-3 px-3">脱敏手机与身份核验</th>
+              <th class="py-3 px-3">提成归属红娘</th>
+              <th class="py-3 px-3">状态与撞单</th>
+              <th class="py-3 px-3 text-center">生活照</th>
+              <th class="py-3 px-3">提交时间</th>
+              <th class="py-3 pl-3 pr-5 text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 text-sm">
+            <tr v-if="listLoading && !items.length">
+              <td colspan="8" class="py-12 text-center text-slate-400">正在加载客户记录...</td>
+            </tr>
+            <tr v-else-if="!items.length">
+              <td colspan="8" class="py-12 text-center text-slate-400">暂无符合筛选条件的客户记录</td>
+            </tr>
+            <tr
+              v-for="item in items"
+              :key="item.id"
+              class="hover:bg-rose-50/30 transition-colors cursor-pointer"
+              @click="openDetail(item)"
+            >
+              <td class="py-3.5 pl-5 pr-2 text-xs font-mono text-slate-500">#{{ item.id }}</td>
+
+              <td class="py-3.5 px-3">
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="font-semibold text-slate-900">{{ item.fullName }}</span>
+                  <span
+                    class="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium"
+                    :class="
+                      item.gender === 'male'
+                        ? 'bg-sky-50 text-sky-700'
+                        : 'bg-rose-50 text-rose-700'
+                    "
+                  >
+                    {{ item.gender === 'male' ? '男' : '女' }}
+                  </span>
+                  <span v-if="item.age" class="text-xs text-slate-600">{{ item.age }}岁</span>
+                  <span v-else-if="item.birthYear" class="text-xs text-slate-600">
+                    {{ item.birthYear }}年
+                  </span>
+                  <span v-if="item.city" class="text-xs text-slate-500">· {{ item.city }}</span>
+                </div>
+                <div class="text-xs text-slate-400 mt-0.5 truncate max-w-[240px]">
+                  {{
+                    [item.maritalStatus, item.education, item.occupation].filter(Boolean).join(' / ') ||
+                    '未填更多基础信息'
+                  }}
+                </div>
+              </td>
+
+              <td class="py-3.5 px-3">
+                <div class="font-mono text-xs text-slate-800">{{ item.phoneMasked }}</div>
+                <div class="mt-1 flex items-center gap-1.5 flex-wrap">
+                  <span v-if="item.idCardMasked" class="font-mono text-[11px] text-slate-500">
+                    {{ item.idCardMasked }}
+                  </span>
+                  <span
+                    v-if="item.idCardVerifiedFormat"
+                    class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-600/20 text-[10px] font-medium"
+                  >
+                    <ShieldCheck class="w-3 h-3" />
+                    身份证国标核验
+                  </span>
+                  <span v-else-if="!item.idCardMasked" class="text-[11px] text-slate-400">
+                    未填身份证
+                  </span>
+                </div>
+              </td>
+
+              <td class="py-3.5 px-3">
+                <div class="inline-flex items-center gap-1.5 font-medium text-slate-900">
+                  <UserCheck class="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                  <span>{{ item.ownerMatchmakerName }}</span>
+                </div>
+                <div v-if="item.sourceMatchmakerId !== item.ownerMatchmakerId" class="mt-1">
+                  <span
+                    class="inline-flex items-center rounded-md bg-orange-50 text-orange-700 ring-1 ring-inset ring-orange-600/20 px-1.5 py-0.5 text-[11px] font-medium"
+                  >
+                    扫码来源：{{ item.sourceMatchmakerName }}
+                  </span>
+                </div>
+              </td>
+
+              <td class="py-3.5 px-3">
+                <StatusBadge :status="item.status" :is-collision="item.isCollision" />
+              </td>
+
+              <td class="py-3.5 px-3 text-center">
+                <span
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium"
+                  :class="
+                    item.photoCount > 0
+                      ? 'bg-slate-100 text-slate-700'
+                      : 'text-slate-400'
+                  "
+                >
+                  <ImageIcon class="w-3.5 h-3.5" />
+                  {{ item.photoCount }}
+                </span>
+              </td>
+
+              <td class="py-3.5 px-3 text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                {{ formatDateTime(item.createdAt) }}
+              </td>
+
+              <td class="py-3.5 pl-3 pr-5 text-right whitespace-nowrap" @click.stop>
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-rose-600 hover:text-white text-slate-700 text-xs font-medium transition"
+                  @click="openDetail(item)"
+                >
+                  查看详情
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Pagination Footer -->
+      <div
+        v-if="total > 0"
+        class="px-5 py-3.5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-slate-600"
+      >
+        <div>
+          第 <strong class="text-slate-900">{{ page }}</strong> / {{ totalPages }} 页 · 共
+          <strong class="text-slate-900">{{ total }}</strong> 条
+        </div>
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            :disabled="page <= 1 || listLoading"
+            class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 transition"
+            @click="goToPage(page - 1)"
+          >
+            <ChevronLeft class="w-3.5 h-3.5" />
+            上一页
+          </button>
+          <button
+            type="button"
+            :disabled="page >= totalPages || listLoading"
+            class="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 transition"
+            @click="goToPage(page + 1)"
+          >
+            下一页
+            <ChevronRight class="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== Customer Detail Slide-over Drawer ==================== -->
+    <Teleport to="body">
+      <div
+        v-if="drawerOpen"
+        class="fixed inset-0 z-50 flex justify-end bg-slate-950/55 backdrop-blur-xs"
+        @click.self="closeDrawer"
+      >
+        <div
+          class="relative w-full max-w-2xl bg-white h-full shadow-2xl flex flex-col overflow-hidden"
+        >
+          <!-- Drawer Header -->
+          <div class="px-5 py-4 border-b border-slate-200/80 flex items-center justify-between gap-3 bg-white shrink-0">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="text-xs font-mono text-slate-400">#{{ detail?.id }}</span>
+                <h2 class="text-lg font-bold text-slate-900 truncate">
+                  {{ detail?.fullName || '客户详情' }}
+                </h2>
+                <StatusBadge
+                  v-if="detail"
+                  :status="detail.status"
+                  :is-collision="detail.isCollision"
+                />
+              </div>
+              <p v-if="detail" class="text-xs text-slate-500 mt-0.5">
+                提交时间：{{ formatDateTime(detail.createdAt) }}
+              </p>
+            </div>
+            <button
+              type="button"
+              class="p-2 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 shrink-0"
+              @click="closeDrawer"
+            >
+              <X class="w-5 h-5" />
+            </button>
+          </div>
+
+          <!-- Drawer Scrollable Body -->
+          <div class="flex-1 overflow-y-auto p-5 space-y-5 bg-[#faf9f8]">
+            <div v-if="detailError" class="rounded-xl bg-rose-50 border border-rose-200 p-3 text-sm text-rose-700">
+              {{ detailError }}
+            </div>
+
+            <div v-if="detailLoading && !detail" class="py-16 flex flex-col items-center text-slate-400">
+              <Loader2 class="w-6 h-6 animate-spin mb-2" />
+              <span class="text-sm">正在加载客户完整档案...</span>
+            </div>
+
+            <template v-if="detail">
+              <!-- Ownership & Protection Banner -->
+              <div
+                class="rounded-2xl border p-4 space-y-3"
+                :class="
+                  detail.isCollision
+                    ? 'bg-orange-50/80 border-orange-200'
+                    : 'bg-white border-slate-200/80'
+                "
+              >
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div class="space-y-1">
+                    <div class="flex items-center gap-2 text-sm flex-wrap">
+                      <span class="text-slate-500">提成归属红娘：</span>
+                      <span class="font-bold text-slate-900 text-base">
+                        {{ detail.ownerMatchmakerName }}
+                      </span>
+                      <span
+                        v-if="detail.sourceMatchmakerId !== detail.ownerMatchmakerId"
+                        class="inline-flex items-center px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 text-xs font-medium"
+                      >
+                        扫码来源：{{ detail.sourceMatchmakerName }}
+                      </span>
+                    </div>
+                    <div class="flex items-center gap-1.5 text-xs text-slate-600">
+                      <Lock class="w-3.5 h-3.5 text-slate-400" />
+                      <span>
+                        保护期截止：
+                        <strong class="tabular-nums text-slate-800">
+                          {{ formatDateTime(detail.lockedUntil) }}
+                        </strong>
+                      </span>
+                      <span
+                        class="px-1.5 py-0.5 rounded text-[10px] font-medium"
+                        :class="
+                          isProtectionActive(detail.lockedUntil)
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-slate-200 text-slate-600'
+                        "
+                      >
+                        {{ isProtectionActive(detail.lockedUntil) ? '保护期内' : '已过保护期' }}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition shrink-0"
+                    @click="openReassignModal"
+                  >
+                    <ArrowRightLeft class="w-3.5 h-3.5" />
+                    手动改派归属红娘
+                  </button>
+                </div>
+
+                <div
+                  v-if="detail.collisionNote"
+                  class="rounded-xl bg-white/80 border border-orange-200/80 px-3 py-2 text-xs text-orange-800 flex items-start gap-2"
+                >
+                  <ShieldAlert class="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+                  <span>{{ detail.collisionNote }}</span>
+                </div>
+              </div>
+
+              <!-- Sensitive Info (Phone & ID Card Reveal) -->
+              <div class="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 class="text-sm font-semibold text-slate-900">敏感隐私信息（加密存储）</h3>
+                    <p class="text-xs text-slate-400 mt-0.5">
+                      默认脱敏展示，点击查看明文将自动记入审计日志
+                    </p>
+                  </div>
+                  <button
+                    v-if="!revealedPii"
+                    type="button"
+                    :disabled="revealing"
+                    class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition shrink-0"
+                    @click="handleRevealPii"
+                  >
+                    <Loader2 v-if="revealing" class="w-3.5 h-3.5 animate-spin" />
+                    <Eye v-else class="w-3.5 h-3.5" />
+                    {{ revealing ? '解密中...' : '查看完整手机号 / 身份证' }}
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-medium transition self-start sm:self-auto"
+                    @click="revealedPii = null"
+                  >
+                    <EyeOff class="w-3.5 h-3.5" />
+                    重新隐藏
+                  </button>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <!-- Phone -->
+                  <div class="rounded-xl bg-slate-50 border border-slate-200/70 px-3.5 py-2.5">
+                    <div class="text-xs text-slate-500">手机号</div>
+                    <div class="mt-1 flex items-center justify-between gap-2">
+                      <span class="font-mono text-sm font-semibold text-slate-900 select-all">
+                        {{ revealedPii ? revealedPii.phone : detail.phoneMasked }}
+                      </span>
+                      <button
+                        v-if="revealedPii?.phone"
+                        type="button"
+                        class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-rose-300 text-xs text-slate-700 transition"
+                        @click="copyText(revealedPii.phone, 'pii-phone', '已复制完整手机号')"
+                      >
+                        <Check v-if="copiedKey === 'pii-phone'" class="w-3.5 h-3.5 text-emerald-600" />
+                        <Copy v-else class="w-3.5 h-3.5" />
+                        复制
+                      </button>
+                    </div>
+                  </div>
+
+                  <!-- ID Card -->
+                  <div class="rounded-xl bg-slate-50 border border-slate-200/70 px-3.5 py-2.5">
+                    <div class="flex items-center justify-between gap-1">
+                      <span class="text-xs text-slate-500">身份证号</span>
+                      <span
+                        v-if="detail.idCardVerifiedFormat"
+                        class="inline-flex items-center gap-0.5 text-[10px] font-medium text-emerald-700"
+                      >
+                        <ShieldCheck class="w-3 h-3" />
+                        国标校验通过{{ detail.idCardRegion ? ` · ${detail.idCardRegion}` : '' }}
+                      </span>
+                    </div>
+                    <div class="mt-1 flex items-center justify-between gap-2">
+                      <span class="font-mono text-sm font-semibold text-slate-900 select-all break-all">
+                        {{
+                          revealedPii
+                            ? revealedPii.idCard || '客户未填写'
+                            : detail.idCardMasked || '客户未填写'
+                        }}
+                      </span>
+                      <button
+                        v-if="revealedPii?.idCard"
+                        type="button"
+                        class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-slate-200 hover:border-rose-300 text-xs text-slate-700 transition shrink-0"
+                        @click="copyText(revealedPii.idCard, 'pii-idcard', '已复制完整身份证号')"
+                      >
+                        <Check v-if="copiedKey === 'pii-idcard'" class="w-3.5 h-3.5 text-emerald-600" />
+                        <Copy v-else class="w-3.5 h-3.5" />
+                        复制
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Admin Commission Status & Note Update -->
+              <div class="bg-white rounded-2xl border border-rose-200/80 p-4 space-y-3.5">
+                <div class="flex items-center justify-between">
+                  <h3 class="text-sm font-semibold text-slate-900">管理员提成状态与内部备注</h3>
+                  <span class="text-[11px] text-rose-600 font-medium">含「已结提成」终审权限</span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label class="block text-xs font-medium text-slate-600 mb-1">跟进 / 提成状态</label>
+                    <select
+                      v-model="editStatus"
+                      class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white focus:border-rose-500"
+                    >
+                      <option v-for="st in ALL_STATUSES" :key="st" :value="st">
+                        {{ STATUS_LABELS[st] }}{{ st === 'settled' ? '（仅管理员可设）' : '' }}
+                      </option>
+                    </select>
+                  </div>
+
+                  <div class="sm:col-span-2">
+                    <label class="block text-xs font-medium text-slate-600 mb-1">管理员内部备注（仅管理员可见）</label>
+                    <textarea
+                      v-model="editAdminNote"
+                      rows="2"
+                      placeholder="可记录提成核算金额、结算打款日期、核实结论等..."
+                      class="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+                    />
+                  </div>
+                </div>
+
+                <div class="flex justify-end">
+                  <button
+                    type="button"
+                    :disabled="savingDetail"
+                    class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold transition"
+                    @click="handleSaveStatusAndNote"
+                  >
+                    <Save class="w-3.5 h-3.5" />
+                    {{ savingDetail ? '保存中...' : '保存状态与备注' }}
+                  </button>
+                </div>
+              </div>
+
+              <!-- Core Customer Info -->
+              <div class="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3">
+                <h3 class="text-sm font-semibold text-slate-900">客户基础档案</h3>
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-3 text-sm">
+                  <div>
+                    <div class="text-xs text-slate-400">性别 / 年龄</div>
+                    <div class="font-medium text-slate-800 mt-0.5">
+                      {{ detail.gender === 'male' ? '男' : '女' }}
+                      ·
+                      {{ detail.age ? `${detail.age}岁` : '-' }}
+                      <span v-if="detail.birthDate" class="text-xs text-slate-500">
+                        ({{ detail.birthDate }})
+                      </span>
+                      <span v-else-if="detail.birthYear" class="text-xs text-slate-500">
+                        ({{ detail.birthYear }}年)
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="text-xs text-slate-400">微信号</div>
+                    <div class="font-medium text-slate-800 mt-0.5 flex items-center gap-1.5">
+                      <span class="truncate">{{ detail.wechat || '-' }}</span>
+                      <button
+                        v-if="detail.wechat"
+                        type="button"
+                        class="text-slate-400 hover:text-rose-600"
+                        title="复制微信号"
+                        @click="copyText(detail.wechat, 'wechat', '已复制微信号')"
+                      >
+                        <Check v-if="copiedKey === 'wechat'" class="w-3.5 h-3.5 text-emerald-600" />
+                        <Copy v-else class="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="text-xs text-slate-400">现居城市</div>
+                    <div class="font-medium text-slate-800 mt-0.5">{{ detail.city || '-' }}</div>
+                  </div>
+                  <div>
+                    <div class="text-xs text-slate-400">婚姻状况</div>
+                    <div class="font-medium text-slate-800 mt-0.5">{{ detail.maritalStatus || '-' }}</div>
+                  </div>
+                  <div>
+                    <div class="text-xs text-slate-400">身高 / 体重</div>
+                    <div class="font-medium text-slate-800 mt-0.5">
+                      {{ detail.heightCm ? `${detail.heightCm} cm` : '-' }} /
+                      {{ detail.weightKg ? `${detail.weightKg} kg` : '-' }}
+                    </div>
+                  </div>
+                  <div>
+                    <div class="text-xs text-slate-400">学历</div>
+                    <div class="font-medium text-slate-800 mt-0.5">{{ detail.education || '-' }}</div>
+                  </div>
+                  <div>
+                    <div class="text-xs text-slate-400">职业</div>
+                    <div class="font-medium text-slate-800 mt-0.5">{{ detail.occupation || '-' }}</div>
+                  </div>
+                  <div>
+                    <div class="text-xs text-slate-400">年收入区间</div>
+                    <div class="font-medium text-slate-800 mt-0.5">{{ detail.annualIncome || '-' }}</div>
+                  </div>
+                </div>
+
+                <div class="pt-2 border-t border-slate-100">
+                  <div class="text-xs text-slate-400 mb-1">择偶期望</div>
+                  <p class="text-sm text-slate-700 whitespace-pre-wrap leading-relaxed">
+                    {{ detail.partnerExpectation || '客户未填写择偶期望' }}
+                  </p>
+                </div>
+
+                <div v-if="detail.matchmakerNote" class="pt-2 border-t border-slate-100">
+                  <div class="text-xs text-slate-400 mb-1">红娘跟进备注</div>
+                  <p class="text-sm text-slate-700 whitespace-pre-wrap bg-slate-50 rounded-xl px-3 py-2">
+                    {{ detail.matchmakerNote }}
+                  </p>
+                </div>
+              </div>
+
+              <!-- Extra Question Answers -->
+              <div
+                v-if="detail.extraAnswers && detail.extraAnswers.length"
+                class="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3"
+              >
+                <h3 class="text-sm font-semibold text-slate-900">附加题回答</h3>
+                <div class="space-y-2.5">
+                  <div
+                    v-for="ans in detail.extraAnswers"
+                    :key="ans.id"
+                    class="rounded-xl bg-slate-50/90 px-3.5 py-2.5"
+                  >
+                    <div class="text-xs font-medium text-slate-500">{{ ans.label }}</div>
+                    <div class="text-sm text-slate-800 mt-1 whitespace-pre-wrap">
+                      {{ formatExtraValue(ans.value) }}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Authenticated Photos -->
+              <div class="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3">
+                <div class="flex items-center justify-between">
+                  <h3 class="text-sm font-semibold text-slate-900">
+                    个人生活照（{{ detail.photos?.length ?? detail.photoCount }} 张）
+                  </h3>
+                  <span class="text-xs text-slate-400">点击缩略图查看高清原图</span>
+                </div>
+                <div
+                  v-if="detailLoading && detail.photos === undefined"
+                  class="py-4 flex items-center gap-2 text-xs text-slate-400"
+                >
+                  <Loader2 class="w-4 h-4 animate-spin" />
+                  正在加载生活照列表...
+                </div>
+                <PhotoLightbox v-else :photos="detail.photos || []" />
+              </div>
+
+              <!-- Audit Timeline (ownershipLogs) -->
+              <div class="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3">
+                <div class="flex items-center gap-2">
+                  <Clock class="w-4 h-4 text-slate-500" />
+                  <h3 class="text-sm font-semibold text-slate-900">归属变更与敏感操作审计日志</h3>
+                </div>
+
+                <div
+                  v-if="detailLoading && detail.ownershipLogs === undefined"
+                  class="py-3 flex items-center gap-2 text-xs text-slate-400"
+                >
+                  <Loader2 class="w-4 h-4 animate-spin" />
+                  正在加载审计日志...
+                </div>
+                <div
+                  v-else-if="!detail.ownershipLogs || !detail.ownershipLogs.length"
+                  class="text-xs text-slate-400 py-3"
+                >
+                  暂无审计日志记录
+                </div>
+
+                <ol v-else class="relative border-l border-slate-200 ml-2 space-y-4 py-1">
+                  <li
+                    v-for="log in detail.ownershipLogs"
+                    :key="log.id"
+                    class="pl-5 relative"
+                  >
+                    <span
+                      class="w-2.5 h-2.5 rounded-full absolute -left-[5.5px] top-1.5 ring-4 ring-white"
+                      :class="getLogMeta(log.action).dotClass"
+                    />
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        class="inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset"
+                        :class="getLogMeta(log.action).badgeClass"
+                      >
+                        {{ getLogMeta(log.action).label }}
+                      </span>
+                      <span class="text-[11px] text-slate-400 tabular-nums">
+                        {{ formatDateTime(log.createdAt) }}
+                      </span>
+                    </div>
+
+                    <div
+                      v-if="log.fromMatchmakerName || log.toMatchmakerName"
+                      class="mt-1.5 text-xs text-slate-700 flex items-center gap-1.5 flex-wrap"
+                    >
+                      <span v-if="log.fromMatchmakerName" class="font-medium text-slate-600">
+                        {{ log.fromMatchmakerName }}
+                      </span>
+                      <ArrowRight
+                        v-if="log.fromMatchmakerName && log.toMatchmakerName"
+                        class="w-3.5 h-3.5 text-slate-400"
+                      />
+                      <span v-if="log.toMatchmakerName" class="font-semibold text-slate-900">
+                        {{ log.toMatchmakerName }}
+                      </span>
+                    </div>
+
+                    <p v-if="log.reason" class="mt-1 text-xs text-slate-600 leading-relaxed">
+                      {{ log.reason }}
+                    </p>
+
+                    <div class="mt-1 text-[11px] text-slate-400">
+                      操作人：{{ log.operatorName || '系统自动引擎' }}
+                    </div>
+                  </li>
+                </ol>
+              </div>
+            </template>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- ==================== Manual Reassign Ownership Modal ==================== -->
+    <Teleport to="body">
+      <div
+        v-if="reassignModalOpen && detail"
+        class="fixed inset-0 z-60 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        @click.self="reassignModalOpen = false"
+      >
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md border border-slate-100 overflow-hidden">
+          <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <div class="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center">
+                <ArrowRightLeft class="w-4 h-4" />
+              </div>
+              <h3 class="font-semibold text-slate-900">手动改派提成归属红娘</h3>
+            </div>
+            <button
+              type="button"
+              class="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"
+              @click="reassignModalOpen = false"
+            >
+              <X class="w-4 h-4" />
+            </button>
+          </div>
+
+          <form class="p-5 space-y-4" @submit.prevent="submitReassign">
+            <div class="rounded-xl bg-slate-50 border border-slate-200/70 px-3.5 py-2.5 text-xs text-slate-600 space-y-1">
+              <div>
+                客户：<strong>{{ detail.fullName }}</strong>（#{{ detail.id }}）
+              </div>
+              <div>
+                当前归属红娘：<strong class="text-slate-900">{{ detail.ownerMatchmakerName }}</strong>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-sm font-medium text-slate-700 mb-1">
+                改派给新红娘 <span class="text-rose-500">*</span>
+              </label>
+              <select
+                v-model="reassignForm.toMatchmakerId"
+                required
+                class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm bg-white focus:border-rose-500"
+              >
+                <option value="" disabled>请选择目标红娘</option>
+                <option
+                  v-for="m in matchmakers"
+                  :key="m.id"
+                  :value="String(m.id)"
+                  :disabled="m.id === detail.ownerMatchmakerId"
+                >
+                  {{ m.displayName }} (@{{ m.username }}){{ !m.isActive ? ' [已停用]' : ''
+                  }}{{ m.id === detail.ownerMatchmakerId ? ' [当前归属]' : '' }}
+                </option>
+              </select>
+            </div>
+
+            <div>
+              <label class="block text-sm font-medium text-slate-700 mb-1">
+                改派原因（必填，写入审计日志） <span class="text-rose-500">*</span>
+              </label>
+              <textarea
+                v-model="reassignForm.reason"
+                rows="3"
+                required
+                placeholder="例如：原红娘离职交接 / 经团队协商由王老师继续跟进服务"
+                class="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm focus:border-rose-500 focus:ring-2 focus:ring-rose-100"
+              />
+            </div>
+
+            <label
+              class="flex items-start gap-2.5 rounded-xl bg-amber-50/70 border border-amber-200/80 px-3.5 py-2.5 cursor-pointer"
+            >
+              <input
+                v-model="reassignForm.refreshProtection"
+                type="checkbox"
+                class="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+              />
+              <span class="text-xs text-amber-900 leading-relaxed">
+                <strong>同步刷新保护期</strong>：勾选后将从当前时间重新计算该客户的防撞单保护期；不勾选则保持原有截止时间。
+              </span>
+            </label>
+
+            <p v-if="reassignError" class="text-sm text-rose-600 bg-rose-50 px-3 py-2 rounded-lg">
+              {{ reassignError }}
+            </p>
+
+            <div class="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                class="px-4 py-2 rounded-xl border border-slate-200 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                @click="reassignModalOpen = false"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                :disabled="reassignSubmitting"
+                class="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-sm font-semibold transition"
+              >
+                {{ reassignSubmitting ? '改派中...' : '确认改派归属' }}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </Teleport>
+  </div>
+</template>

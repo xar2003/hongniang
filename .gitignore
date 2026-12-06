@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+server/node_modules/
+web/node_modules/
+
+# Build outputs
+server/dist/
+web/dist/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.local
+.env.production
+server/.env
+
+# Runtime data & uploads (NEVER commit customer PII or SQLite DB!)
+data/
+server/data/
+uploads/
+server/uploads/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

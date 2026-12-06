@@ -1,0 +1,33 @@
+# Caddy 2 自动 HTTPS 反向代理配置
+# DOMAIN 环境变量自动从根目录 .env 注入（例如 DOMAIN=hn.example.com）
+# 如需接收 Let's Encrypt 证书过期邮件提醒，可在顶部添加全局块：
+# {
+#     email your-email@example.com
+# }
+
+{$DOMAIN} {
+    # 3 Mbps 带宽优化：对 HTML/JS/CSS/JSON 自动启用 Zstd / Gzip 压缩（WebP/ZIP 自动跳过）
+    encode zstd gzip
+
+    # 允许单张图片（≤10MB）加 multipart 表单开销，防止超大恶意请求耗尽内存
+    request_body {
+        max_size 15MB
+    }
+
+    # 安全响应头
+    header {
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    reverse_proxy app:3000 {
+        header_up X-Real-IP {remote_host}
+        transport http {
+            dial_timeout 10s
+            # 为管理员打包导出含照片的 ZIP 留足响应头等待时间
+            response_header_timeout 120s
+        }
+    }
+}
