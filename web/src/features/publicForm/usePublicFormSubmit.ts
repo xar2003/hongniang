@@ -168,7 +168,6 @@ export function usePublicFormSubmit() {
       uploadBlocked.value = Boolean(data.uploadBlocked);
       initExtraValues(data.formConfig?.extraFields || []);
       if (data.available) {
-        clientAuth.setSavedRef(code);
         await fetchCaptcha();
       } else if (getSavedRefQrCode() === code) {
         clearSavedRefQrCode();

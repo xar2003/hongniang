@@ -6,7 +6,7 @@ import type {
   PublicCelebrationsResponse,
   SuccessStoryItem,
 } from '@/types';
-import { clientGet, clientPost, saveRefQrCode } from '@/api/clientApi';
+import { clientGet, clientPost } from '@/api/clientApi';
 import { ApiError } from '@/api/client';
 import { useClientAuthStore } from '@/stores/clientAuth';
 import type { SquareFiltersModel } from './SquareFilterBar.vue';
@@ -347,7 +347,7 @@ export function useSquareFeed(options: {
     const code = Array.isArray(rawRef) ? rawRef[0] || '' : typeof rawRef === 'string' ? rawRef : '';
     if (code.trim()) {
       refFromQuery.value = code.trim();
-      saveRefQrCode(code.trim());
+      clientAuth.setSavedRef(code.trim());
     }
 
     await Promise.all([clientAuth.loadBootstrap(), clientAuth.fetchMe(), fetchCelebrations()]);

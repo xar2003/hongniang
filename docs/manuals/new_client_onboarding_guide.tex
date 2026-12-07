@@ -1,0 +1,448 @@
+% !TEX program = xelatex
+% ============================================================================
+% 「非诚勿扰婚恋」新客户极速建号与快速上手指南（V5.5 正式版）
+% 第一部分：红娘端 60 秒带新客建号与上架 SOP（含现成微信话术）
+% 第二部分：全新客户 3 分钟零门槛上手手册（可直接转发或打印给新客户）
+% 编译方式：xelatex -interaction=nonstopmode new_client_onboarding_guide.tex （运行两遍）
+% ============================================================================
+\documentclass[11pt,a4paper]{ctexart}
+
+\usepackage[top=2.2cm,bottom=2.2cm,left=2.05cm,right=2.05cm,headheight=15pt]{geometry}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{needspace}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tocloft}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\usepackage[most]{tcolorbox}
+\usepackage{hyperref}
+
+% ==================== 品牌配色 ====================
+\definecolor{BrandRed}{HTML}{C41010}
+\definecolor{BrandRedDark}{HTML}{9F0D0D}
+\definecolor{BrandRedSoft}{HTML}{FEF2F2}
+\definecolor{BrandGold}{HTML}{C8923B}
+\definecolor{BrandGoldDark}{HTML}{9A6310}
+\definecolor{BrandGoldSoft}{HTML}{FDF8EE}
+\definecolor{InkDark}{HTML}{1E293B}
+\definecolor{InkMuted}{HTML}{475569}
+\definecolor{LineGray}{HTML}{E2E8F0}
+\definecolor{SafeGreen}{HTML}{047857}
+\definecolor{SafeGreenSoft}{HTML}{ECFDF5}
+\definecolor{SkyBlue}{HTML}{0369A1}
+\definecolor{SkyBlueSoft}{HTML}{F0F9FF}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=BrandRedDark,
+  urlcolor=BrandRed,
+  pdftitle={非诚勿扰婚恋新客户极速建号与快速上手指南（V5.5）},
+  pdfauthor={非诚勿扰婚恋平台}
+}
+
+\linespread{1.28}
+\setlength{\parskip}{4pt}
+\setlist[itemize]{leftmargin=1.6em, itemsep=2.5pt, topsep=3pt, parsep=0pt}
+\setlist[enumerate]{leftmargin=1.8em, itemsep=3pt, topsep=3pt, parsep=0pt}
+
+\titleformat{\section}
+  {\Large\bfseries\color{BrandRedDark}}
+  {\colorbox{BrandRed}{\color{white}\normalsize\bfseries\;\thesection\;}}
+  {0.6em}
+  {}
+  [\vspace{3pt}\color{BrandGold}\titlerule]
+
+\titleformat{\subsection}
+  {\large\bfseries\color{InkDark}}
+  {\color{BrandRed}\thesubsection}
+  {0.55em}
+  {}
+
+\renewcommand{\cftsecleader}{\cftdotfill{\cftdotsep}}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{InkMuted} 非诚勿扰婚恋（xiao.uno）}
+\fancyhead[R]{\small\color{InkMuted} 新客户极速建号与快速上手指南 · V5.5}
+\fancyfoot[L]{\small\color{InkMuted} 实名核验交友圈 · 一对一专属红娘服务}
+\fancyfoot[R]{\small\color{BrandRedDark}\bfseries 第 \thepage\ 页}
+\renewcommand{\headrulewidth}{0.5pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{LineGray}\leaders\hrule height \headrulewidth\hfill}}
+
+% ==================== 信息框与微信话术框 ====================
+\newtcolorbox{stepbox}[1]{
+  colback=white,
+  colframe=BrandRed!70,
+  colbacktitle=BrandRed,
+  coltitle=white,
+  fonttitle=\bfseries\normalsize,
+  title={#1},
+  boxrule=0.8pt,
+  arc=5pt,
+  top=7pt, bottom=7pt, left=10pt, right=10pt,
+  breakable
+}
+
+\newtcolorbox{scriptbox}[1]{
+  colback=SafeGreenSoft,
+  colframe=SafeGreen,
+  colbacktitle=SafeGreen,
+  coltitle=white,
+  fonttitle=\bfseries\small,
+  title={可直接复制微信话术 · #1},
+  boxrule=0.7pt,
+  leftrule=3pt,
+  arc=4pt,
+  top=6pt, bottom=6pt, left=9pt, right=9pt,
+  breakable
+}
+
+\newtcolorbox{tipbox}[1][贴心提示]{
+  colback=BrandGoldSoft,
+  colframe=BrandGoldDark,
+  colbacktitle=BrandGoldDark,
+  coltitle=white,
+  fonttitle=\bfseries\small,
+  title={#1},
+  boxrule=0.7pt,
+  leftrule=3pt,
+  arc=4pt,
+  top=6pt, bottom=6pt, left=9pt, right=9pt,
+  breakable
+}
+
+\newtcolorbox{alertbox}[1][注意事项]{
+  colback=BrandRedSoft,
+  colframe=BrandRedDark,
+  colbacktitle=BrandRedDark,
+  coltitle=white,
+  fonttitle=\bfseries\small,
+  title={#1},
+  boxrule=0.7pt,
+  leftrule=3pt,
+  arc=4pt,
+  top=6pt, bottom=6pt, left=9pt, right=9pt,
+  breakable
+}
+
+\newtcolorbox{partbanner}[2]{
+  colback=#1,
+  colframe=#1,
+  arc=6pt,
+  top=10pt, bottom=10pt, left=14pt, right=14pt
+}
+
+\newcommand{\route}[1]{\texttt{\small\color{BrandRedDark}#1}}
+\newcommand{\btn}[1]{\tcbox[on line,boxsep=1.2pt,left=4pt,right=4pt,top=1pt,bottom=1pt,colback=BrandRedSoft,colframe=BrandRed!55,arc=2.5pt]{\scriptsize\bfseries\color{BrandRedDark}#1}}
+\newcommand{\goldtag}[1]{\tcbox[on line,boxsep=1.2pt,left=4pt,right=4pt,top=1pt,bottom=1pt,colback=BrandGoldSoft,colframe=BrandGold!80,arc=2.5pt]{\scriptsize\bfseries\color{BrandGoldDark}#1}}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\begin{document}
+
+% ==================== 封面页 ====================
+\begin{titlepage}
+  \thispagestyle{empty}
+  \begin{tikzpicture}[remember picture, overlay]
+    \fill[BrandRed] (current page.north west) rectangle ([yshift=-6.8cm]current page.north east);
+    \fill[BrandGold] ([yshift=-6.8cm]current page.north west) rectangle ([yshift=-7.05cm]current page.north east);
+    \fill[BrandGoldSoft] (current page.south west) rectangle ([yshift=2.1cm]current page.south east);
+  \end{tikzpicture}
+
+  \vspace*{0.35cm}
+  \noindent{\color{BrandGoldSoft}\large\bfseries 非诚勿扰婚恋 · 实名交友圈（https://xiao.uno）}
+
+  \vspace{0.45cm}
+  \noindent{\color{white}\fontsize{26}{33}\selectfont\bfseries 新客户极速建号与快速上手指南}
+
+  \vspace{0.35cm}
+  \noindent{\color{BrandGoldSoft}\Large 一册双用：红娘 60 秒带客建号 SOP \;|\; 全新客户 3 分钟上手手册}
+
+  \vspace{2.35cm}
+  \begin{tcolorbox}[
+    colback=white,
+    colframe=LineGray,
+    boxrule=0.8pt,
+    arc=6pt,
+    top=14pt, bottom=14pt, left=16pt, right=16pt
+  ]
+    \renewcommand{\arraystretch}{1.45}
+    \begin{tabularx}{\textwidth}{L{3.1cm} Y}
+      \textbf{\color{BrandRedDark}第一部分（第 1--2 节）} & \textbf{红娘内部操作手册}：60 秒帮新客户完成建号、防撞单锁客、核验点金标、上架交友广场，以及 4 套现成微信发送话术。 \\
+      \textbf{\color{BrandRedDark}第二部分（第 3--6 节）} & \textbf{全新客户上手手册}（可单独截图或打印发给新客）：从扫码登记、设置密码登录、玩转广场与匿名留言墙，到发起私密牵线与隐私保护说明。 \\
+      \textbf{\color{BrandRedDark}官网与登录入口} & 交友圈首页：\url{https://xiao.uno} \quad 嘉宾登录：\url{https://xiao.uno/client/login} \\
+      \textbf{\color{BrandRedDark}适用版本} & V5.5 正式版（2026 年 12 月） \\
+    \end{tabularx}
+  \end{tcolorbox}
+
+  \vspace{0.9cm}
+  \begin{figure}[h]
+    \centering
+    \begin{tikzpicture}[
+      node distance=0.55cm,
+      s/.style={rectangle, rounded corners=5pt, draw=BrandRed!70, fill=BrandRedSoft, text width=3.2cm, minimum height=1.25cm, align=center, font=\footnotesize\bfseries, text=InkDark},
+      g/.style={rectangle, rounded corners=5pt, draw=BrandGold, fill=BrandGoldSoft, text width=3.2cm, minimum height=1.25cm, align=center, font=\footnotesize\bfseries, text=BrandGoldDark},
+      arr/.style={-{Stealth[length=5pt]}, thick, color=BrandRed}
+    ]
+      \node[s] (p1) {第 1 步 · 建号登记\\{\scriptsize 扫红娘码 / 红娘代建\\拿到专属号 FC-XXXXXX}};
+      \node[g, right=of p1] (p2) {第 2 步 · 核验上架\\{\scriptsize 核实身份+身份证\\点亮金标并上架广场}};
+      \node[g, right=of p2] (p3) {第 3 步 · 登录完善\\{\scriptsize 补全择偶标准与\\6 题婚恋三观问答}};
+      \node[s, right=of p3] (p4) {第 4 步 · 心动牵线\\{\scriptsize 逛广场 / 匿名喊话\\红娘 1 对 1 牵线}};
+      \draw[arr] (p1) -- (p2);
+      \draw[arr] (p2) -- (p3);
+      \draw[arr] (p3) -- (p4);
+    \end{tikzpicture}
+  \end{figure}
+
+  \vfill
+  \begin{center}
+    {\small\color{InkMuted} 非诚勿扰婚恋平台 · 真实资料加密保护 · 严防广告与虚假信息}
+  \end{center}
+\end{titlepage}
+
+\pagenumbering{roman}
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+
+% ============================================================================
+% 第一部分：红娘专属操作 SOP
+% ============================================================================
+\begin{partbanner}{BrandRedDark}{white}
+  {\color{BrandGoldSoft}\small\bfseries PART I · 红娘内部协作版（请勿直接外发后台地址）}\\
+  {\color{white}\Large\bfseries 红娘 60 秒带新客户完成建号与上架 SOP}
+\end{partbanner}
+\vspace{4pt}
+
+% ============================================================================
+\section{红娘帮新客建号的两种标准通道}
+% ============================================================================
+
+拿到一位全新单身客户时，红娘可根据场景任选以下\textbf{两种建号方式}，两者均会自动生成全站唯一嘉宾编号（如 \texttt{FC-8K2M9P}）并自动绑定您名下的 \textbf{90 天防撞单保护期}。
+
+\begin{table}[H]
+  \centering
+  \caption{红娘为新客建号双通道场景对比}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{L{2.8cm} L{4.2cm} L{4.2cm} Y}
+    \toprule
+    \textbf{建号通道} & \textbf{最适用场景} & \textbf{核心操作动作} & \textbf{优势与注意} \\
+    \midrule
+    \textbf{通道 A（推荐）}\\客户扫码自助建号 & 微信沟通、朋友圈引流、线下扫码、客户愿意自己填详细资料和传照片 & 进入 \route{/m/qrcode} 发送您的专属二维码海报或登记链接（\route{/f/您的码}） & 客户填完即自动归属您；若客户顺手设置了密码，\textbf{提交成功即自动登录}，省去二次发密码。 \\
+    \textbf{通道 B（快捷）}\\红娘极速代建档 & 客户年纪偏大、忙于工作不方便填表、或线下门店面对面先录基础信息 & 进入 \route{/m/dashboard} 点击 \btn{极速建档}，填「姓名+性别+手机号」30 秒建号 & 支持同步填初始密码与勾选开 VIP；建完后在详情抽屉一键生成临时密码并复制发微信。 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{通道 A 操作步骤：客户扫码自助登记（最省心）}
+
+\begin{stepbox}{通道 A · 四步完成收客、核验与上架}
+  \begin{enumerate}
+    \item \textbf{发专属海报 / 链接}：登录红娘工作台 $\rightarrow$ 点击 \btn{我的二维码}（\route{/m/qrcode}），下载您的专属高清海报或复制专属链接发给客户。\textbf{提示}：首次使用前请先在 \btn{表单配置}（\route{/m/form}）里填好您的联系微信号！
+    \item \textbf{提醒客户顺手设密码}：提醒客户在登记表底部「交友圈账号设置」处顺手填一个 6 位以上登录密码，这样提交完成后会自动进入交友圈，不用您再手动重置密码。
+    \item \textbf{核验实名并点亮金标}：客户提交后，工作群会收到新客提醒，您的 \btn{我的客户} 列表也会立刻出现该记录。与客户核实基本情况及证件后：
+      \begin{itemize}
+        \item 将客户状态从「新提交」改为 \goldtag{已核实有效}；
+        \item 若客户提交时未填 18 位身份证号，在「补录/修改档案」中补录（\textbf{解锁缘分留言墙发言的必要条件}）；
+        \item 在详情页一键点亮已核查的 \textbf{6 维核验金标}（实名已核、学历已核、房产已核、购车已核、收入已核、单身承诺）。
+      \end{itemize}
+    \item \textbf{一键上架交友广场}：确认嘉宾已有清晰生活照与脱敏择偶标准后，点击 \btn{发布到交友广场}，嘉宾即刻上线获取曝光与心动！
+  \end{enumerate}
+\end{stepbox}
+
+\subsection{通道 B 操作步骤：红娘工作台 30 秒极速代建号}
+
+\begin{stepbox}{通道 B · 代录客户并一键派发登录凭证}
+  \begin{enumerate}
+    \item \textbf{打开极速建档}：在 \btn{我的客户} 页面顶部点击 \btn{极速建档}。
+    \item \textbf{录入必填三要素}：填写客户\textbf{真实姓名}、\textbf{性别}、\textbf{11 位手机号}（如遇到 90 天内已被同事锁定的客户，系统会自动防撞单提示）。
+    \item \textbf{展开补充信息（建议）}：点击「展开补充资料」顺手填入微信号、18 位身份证号（自动算出生年份与年龄）、所在城市、学历、身高、择偶标准，以及\textbf{直接设置初始交友圈密码}；如客户已付费，可直接勾选「同步开通 VIP」（系统自动带出总管设定的季度/年度/尊享天数与次数模板）。
+    \item \textbf{一键发登录凭证给客户}：建档后点开客户详情 $\rightarrow$ 展开底部的 \btn{账号与安全管理} $\rightarrow$ 点击 \btn{一键生成 / 重置密码} $\rightarrow$ 点击绿色的 \btn{复制发给客户}，粘贴到微信发给客户即可！系统生成的标准话术已自动包含登录网址、专属编号 \texttt{FC-XXXXXX} 和临时密码。
+  \end{enumerate}
+\end{stepbox}
+
+% ============================================================================
+\section{红娘必备微信话术与建号避坑清单}
+% ============================================================================
+
+\subsection{四套可直接复制使用的微信引导话术}
+
+\begin{scriptbox}{场景 1：邀约全新客户扫码自助建号}
+  您好！为了更好地帮您匹配同城靠谱单身资源，麻烦花 2 分钟扫一下我这张专属二维码填写资料（系统采用银行级加密，真实姓名、手机号和身份证绝对保密，广场仅展示脱敏编号和择偶标准）。\\
+  \textbf{小提示}：填表最后顺手设一个 6 位交友圈登录密码，提交完就能直接登录逛广场、看匹配度啦！填完跟我说一声，我马上帮您实名核验并上架。
+\end{scriptbox}
+
+\begin{scriptbox}{场景 2：红娘代建号后发送登录凭证（系统亦支持一键复制）}
+  您好！您的「非诚勿扰交友圈」专属档案我已经帮您建好了：\\
+  登录地址：\url{https://xiao.uno/client/login}\\
+  登录账号：您的专属编号 \texttt{FC-XXXXXX}（或直接输登记的 11 位手机号）\\
+  初始密码：\texttt{（点击后台“复制发给客户”自动带出）}\\
+  登录后点底部「我的」可以完善择偶标准和 6 道婚恋三观题，建议首次登录后在右上角设置里改成自己熟悉的密码哦！
+\end{scriptbox}
+
+\begin{scriptbox}{场景 3：提醒客户补录身份证以解锁「缘分留言墙」}
+  咱们交友圈的「缘分留言墙」为了 100\% 杜绝广告号和虚假信息，设置了实名门槛（需要红娘核验+录入身份证号，后台加密保存绝不对外显示）。您方便把身份证号发我补录一下，或者我核验通过后，您就可以匿名发树洞、给心仪嘉宾匿名喊话和回复大家啦！
+\end{scriptbox}
+
+\begin{scriptbox}{场景 4：新客上架后引导完善资料提升心动率}
+  您的资料已经帮您实名核验并上架到交友广场啦！建议您登录进去做 2 个小动作，收到的心动会翻倍：\\
+  1）在「我的」里把\textbf{择偶标准}写得真诚具体一点（大家在广场第一眼看到的就是您的择偶标准）；\\
+  2）花 30 秒勾一下\textbf{「6 题婚恋三观」}，以后点开别人主页系统会自动算出你们的默契同频度！
+\end{scriptbox}
+
+\subsection{红娘建号与日常避坑 5 条清单}
+
+\begin{alertbox}[红娘建号避坑 Checklist]
+  \begin{enumerate}
+    \item \textbf{一定发自己的专属码}：切勿转发其他同事或官网默认首页链接给意向客户，否则自然注册客户会进入总管公海；若客户误从官网自由注册，请及时报给总管理员在后台「公海待分配」中批量派单给您。
+    \item \textbf{务必核对表单微信}：定期在 \route{/m/form} 检查您的微信号是否填写正确——客户提交表单成功页、找回密码弹窗和 VIP 升级引导页展示的都是您这里配置的微信号。
+    \item \textbf{防撞单规则说明}：同一手机号或身份证在 \textbf{90 天保护期} 内若扫了其他红娘二维码，归属权依然锁定给首次引流红娘，系统会给出撞单标记；如确需调整归属，由总管理员统一处理。
+    \item \textbf{客户忘记密码怎么办}：无需联系技术！在您名下该客户详情页展开「账号与安全管理」，点击「一键生成/重置密码」即可 3 秒重发临时密码。
+    \item \textbf{匿名牵线严守隐私}：在 \route{/m/requests} 看到带「匿名来源」标记的牵线单时，务必先分别联系双方确认初步意向，再勾选「解锁双方脱敏身份」，保护嘉宾免受社交尴尬。
+  \end{enumerate}
+\end{alertbox}
+
+\clearpage
+
+% ============================================================================
+% 第二部分：全新客户 3 分钟快速上手手册
+% ============================================================================
+\begin{partbanner}{BrandGoldDark}{white}
+  {\color{BrandGoldSoft}\small\bfseries PART II · 全新客户专属指南（本部分可直接发送或打印给新嘉宾）}\\
+  {\color{white}\Large\bfseries 欢迎加入「非诚勿扰婚恋」· 3 分钟快速上手手册}
+\end{partbanner}
+\vspace{4pt}
+
+欢迎加入\textbf{「非诚勿扰婚恋」实名交友圈}（官方网址：\url{https://xiao.uno}）！这里拒绝虚假照骗与无序骚扰，每一位上架嘉宾均由专属红娘核验把关，并支持一对一私密牵线。跟着下面 4 步，3 分钟即可轻松玩转！
+
+% ============================================================================
+\section{第一步：完成建号与首次登录}
+% ============================================================================
+
+\subsection{方式一：扫码或官网登记（2 分钟自助建号）}
+
+\begin{enumerate}
+  \item \textbf{打开登记表}：微信扫描您的专属红娘二维码，或直接打开官网 \url{https://xiao.uno} 点击页面上的 \btn{免费登记 / 加入交友圈} 按钮进入登记表。
+  \item \textbf{填写基础信息}：
+    \begin{itemize}
+      \item \textbf{必填项}：真实姓名、性别、11 位手机号（加密保护，绝不对其他嘉宾公开）。
+      \item \textbf{强烈建议填写}：18 位身份证号（系统自动识别出生日期与年龄，并用于实名核验与解锁留言墙发言）、常驻城市、身高体重、学历、职业、年收入、婚况、微信号及\textbf{择偶标准}。
+    \end{itemize}
+  \item \textbf{上传清晰生活照}：上传 \textbf{1--5 张} 近期清晰正面生活照（系统会自动压缩优化，第一张默认作为广场展示封面）。
+  \item \textbf{设置交友圈登录密码（重要！）}：在表单下方输入 \textbf{6--64 位} 好记的登录密码，输入图形验证码并勾选《隐私保护告知条款》，点击提交。
+  \item \textbf{领取专属编号}：提交成功后屏幕会显示您的唯一嘉宾编号（例如 \texttt{FC-8K2M9P}）以及专属红娘微信；如果您刚刚设置了密码，\textbf{系统已为您自动登录}，直接点击进入交友广场即可！
+\end{enumerate}
+
+\subsection{方式二：红娘代建号后的首次登录}
+
+如果红娘老师已帮您代录好资料，请按以下步骤登录：
+\begin{enumerate}
+  \item 在手机浏览器或微信内打开登录页：\url{https://xiao.uno/client/login}。
+  \item 输入\textbf{登录账号}（您的 11 位手机号，或红娘发给您的专属编号 \texttt{FC-XXXXXX}）。
+  \item 输入红娘提供的\textbf{初始临时密码}与页面上的 4 位\textbf{图形验证码}，点击登录。
+  \item \textbf{建议改密}：登录成功后点击底部 \btn{我的} $\rightarrow$ 右上角齿轮图标（设置）$\rightarrow$ \btn{修改登录密码}，换成您自己熟悉的密码即可。
+\end{enumerate}
+
+\begin{tipbox}[忘记密码怎么办？]
+  在登录页点击 \btn{忘记密码}，输入您登记时的手机号或嘉宾编号，系统会立刻展示您的\textbf{专属红娘微信号}（可一键复制），联系红娘 3 秒即可帮您重置临时密码。
+\end{tipbox}
+
+% ============================================================================
+\section{第二步：3 个小动作，让你的主页心动翻倍}
+% ============================================================================
+
+登录进入底部 \btn{我的} 页面后，花 1 分钟完成以下 3 项设置，您的展示效果与匹配精准度将显著提升：
+
+\begin{enumerate}
+  \item \textbf{写好「择偶标准」}：点击「我的档案」补充真诚具体的择偶期待（例如年龄范围、常驻城市、性格偏好与相处期待）。\textbf{提示}：交友广场卡片上大家第一眼看到的就是您的择偶标准，而个性签名仅在点开详情页时展示。
+  \item \textbf{完善「灵魂档案与标签」}：勾选您的 MBTI 性格、生活习惯（如早睡早起、不抽烟、喜欢做饭等）、兴趣爱好与恋爱节奏，写一句走心的个性签名。
+  \item \textbf{30 秒答完「6 题婚恋三观」}：覆盖「婚后居住倾向、消费理财观、生育计划、分歧处理、理想周末、结婚周期」6 道核心选择题。答完后，您浏览其他嘉宾详情页时，系统会自动高亮对比\textbf{「6 题中有几题同频」}，帮你快速避开三观不合！
+\end{enumerate}
+
+\begin{tipbox}[关于资料修改审核]
+  为了保障全站信息真实可信，当您修改核心档案（年龄、身高、学历、收入、择偶标准等）或上传新照片时，系统会先提交给您的专属红娘审核，审核通过后立即同步展示在交友广场；个性签名、兴趣标签与 6 题婚恋三观可随时自由保存。
+\end{tipbox}
+
+\clearpage
+% ============================================================================
+\section{第三步：底部 4 大核心板块一眼看懂}
+% ============================================================================
+
+登录后，屏幕底部提供清晰简洁的 4 大导航栏：
+
+\begin{table}[H]
+  \centering
+  \caption{客户 C 端底部 4 大核心板块功能速览}
+  \renewcommand{\arraystretch}{1.32}
+  \begin{tabularx}{\textwidth}{L{2.6cm} Y}
+    \toprule
+    \textbf{底部菜单} & \textbf{核心玩法与实用功能说明} \\
+    \midrule
+    \textbf{1. 缘分广场} & 按性别、城市、年龄、学历筛选优质实名嘉宾；卡片清晰展示脱敏标题、年龄、学历、身高、\textbf{择偶标准}、活跃状态与红娘点亮的\textbf{核验金标}（实名/学历/房产/购车/收入/单身承诺）。点开详情可看生活照、智能缘分契合度与 6 题三观默契度，可一键\textbf{表达心动}或\textbf{申请红娘牵线}；也可以把心仪嘉宾或自己的脱敏名片分享给亲友参谋。 \\
+    \textbf{2. 留言墙} & 涵盖\textbf{情感树洞、匿名喊话、择偶讨论、红娘答疑} 4 大板块。系统每天自动为您生成专属匿名化名，安心倾诉不暴露身份；\textbf{匿名喊话}可直接 \texttt{@} 心仪嘉宾编号，对方会在广场顶部收到「心动密信」提醒；遇到聊得来或心动的匿名帖子，可一键向红娘发起\textbf{私密牵线}！ \\
+    \textbf{3. 牵线} & 集中查看您发起或收到的全部 1 对 1 人工牵线单，\textbf{7 阶段进度全程透明}（已提交待受理 $\rightarrow$ 红娘已沟通 $\rightarrow$ 对方了解中 $\rightarrow$ 双方有意向 $\rightarrow$ 已安排约见 $\rightarrow$ 牵线成功 / 暂不合适）。\textbf{匿名双向隐私锁}：源于匿名留言的牵线，在红娘核实双方意愿并确认解锁前，双方均只见匿名化名，完全不暴露真实信息，社恐零压力！ \\
+    \textbf{4. 我的} & 一目了然查看您的专属编号、VIP 权益与剩余牵线/约见次数、专属红娘微信、「谁心动了我 / 谁看过我」访客墙、我的资料与灵魂三观、我的留言记录；点击右上角\textbf{齿轮设置}可修改密码、管理黑名单、一键开启\textbf{暂停展示（暂时隐身）}或退出登录。 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\clearpage
+% ============================================================================
+\section{第四步：普通嘉宾与 VIP 会员特权速览及常见 Q\&A}
+% ============================================================================
+
+\subsection{普通嘉宾与三档 VIP 会员权益对比（默认标准）}
+
+\begin{table}[H]
+  \centering
+  \caption{嘉宾等级与核心权益简明对比（具体以机构当下公示为准）}
+  \renewcommand{\arraystretch}{1.28}
+  \begin{tabularx}{\textwidth}{L{3.2cm} C{2.3cm} C{2.4cm} C{2.4cm} C{2.5cm}}
+    \toprule
+    \textbf{权益项} & \textbf{普通免费嘉宾} & \textbf{季度 VIP} & \textbf{年度 VIP} & \textbf{尊享一对一 VIP} \\
+    \midrule
+    广场完整浏览与心动 & 支持 & 支持 & 支持 & 支持 \\
+    红娘人工 1 对 1 牵线 & 按活动体验 & 默认 3 次 & 默认 12 次 & \textbf{不限次} \\
+    红娘安排线下 1 对 1 约见 & -- & 默认 1 次 & 默认 4 次 & 默认 10 次 \\
+    解锁「谁心动了我」 & 仅看人数/模糊 & \textbf{完整解锁} & \textbf{完整解锁} & \textbf{完整解锁} \\
+    解锁「谁看过我」访客 & 仅看人数/模糊 & \textbf{完整解锁} & \textbf{完整解锁} & \textbf{完整解锁} \\
+    留言墙每日发帖 / 回复 & 5 帖 / 30 回 & \textbf{40 帖 / 200 回} & \textbf{40 帖 / 200 回} & \textbf{40 帖 / 200 回} \\
+    单帖可承载回复楼层 & 5 条 & \textbf{50 条} & \textbf{50 条} & \textbf{50 条} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{tipbox}[如何开通或续费 VIP？]
+  平台采用一对一红娘沟通办理模式，不强制线上乱扣费。如需开通或升级 VIP，在「我的」或解锁弹窗中一键复制您的\textbf{专属红娘微信号}，联系红娘确认服务方案后即可即时开通生效！
+\end{tipbox}
+
+\subsection{新客户最常问的 8 个问题（Q\&A）}
+
+\begin{enumerate}
+  \item \textbf{Q：我的真实姓名、手机号和身份证会被别人看到吗？}\\
+    \textbf{A：绝对不会！}全站采用银行级加密存储，其他嘉宾在广场和分享名片中仅能看到您的脱敏代号（如「95年·小姐姐」+ 编号 \texttt{FC-XXXXXX}）及基本条件，真实姓名、手机号和身份证仅受严格权限保护的红娘老师可见。
+  \item \textbf{Q：为什么我刚注册完，在留言墙发帖提示「需要实名核验」？}\\
+    \textbf{A：}为了杜绝广告营销号和虚假账号，留言墙默认要求红娘核实身份并登记过 18 位身份证号后才可发帖回复。您只需联系专属红娘完成核验即可秒解锁。
+  \item \textbf{Q：为什么留言墙里不让发微信号或手机号？}\\
+    \textbf{A：}平台严禁在公开留言区留任何联系方式（微信号、手机号、QQ、谐音数字等均会被自动拦截），防止不法分子引流诈骗。遇到有眼缘的匿名作者，直接点击帖子上的\textbf{「私密牵线」}，由红娘核实双方信息后安全对接！
+  \item \textbf{Q：我对留言墙里的匿名帖子点「私密牵线」，对方会立刻看到我是谁吗？}\\
+    \textbf{A：不会！}系统内置双向匿名隐私锁。在红娘分别征求双方意愿并明确操作「解锁身份」之前，双方在牵线页都只看到原匿名名称，彻底避免尴尬。
+  \item \textbf{Q：我暂时不想被别人看到（比如正在接触中或怕遇到熟人）怎么办？}\\
+    \textbf{A：}进入 \btn{我的} $\rightarrow$ 右上角齿轮图标（设置）$\rightarrow$ 开启 \btn{暂停在广场展示（隐身）}，您的资料将立刻从公开广场隐藏，日后随时可以一键恢复。
+  \item \textbf{Q：遇到熟人或不礼貌的人怎么处理？}\\
+    \textbf{A：}在对方主页点击「拉黑」，拉黑后双方将互相彻底不可见（广场、访客、留言墙均互相屏蔽），随时可在设置里的「黑名单管理」解除；如发现疑似虚假资料或骚扰引流，请点击\textbf{「举报」}，管理员将第一时间核查封禁。
+  \item \textbf{Q：我可以换照片或修改工作、收入、择偶标准吗？}\\
+    \textbf{A：}可以。在「我的」中进入资料编辑提交修改申请，红娘老师审核通过后会自动更新到广场。
+  \item \textbf{Q：牵线成功脱单之后，我的资料还会继续挂在广场上吗？}\\
+    \textbf{A：不会！}一旦红娘在牵线单中确认双方牵线成功，系统会自动将两位标记为「已牵手脱单」并\textbf{自动从交友广场下架}，停止接收任何新牵线申请，祝您早日遇见良缘！
+\end{enumerate}
+
+\end{document}

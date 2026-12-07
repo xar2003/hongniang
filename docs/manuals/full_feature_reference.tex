@@ -1,0 +1,507 @@
+% !TEX program = xelatex
+% ============================================================================
+% 「非诚勿扰婚恋」平台全量功能说明书（V5.5 正式版）
+% 按职能与功能行文：总管理员 / 红娘 / 各等级客户权限 / 安全风控与运维体系
+% 编译方式：xelatex -interaction=nonstopmode full_feature_reference.tex （运行两遍生成目录）
+% ============================================================================
+\documentclass[11pt,a4paper]{ctexart}
+
+\usepackage[top=2.3cm,bottom=2.3cm,left=2.1cm,right=2.1cm,headheight=15pt]{geometry}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{needspace}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tocloft}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds}
+\usepackage[most]{tcolorbox}
+\usepackage{hyperref}
+
+% ==================== 品牌配色（非诚勿扰婚恋：朱砂红 + 雅致金 + 墨灰） ====================
+\definecolor{BrandRed}{HTML}{C41010}
+\definecolor{BrandRedDark}{HTML}{9F0D0D}
+\definecolor{BrandRedSoft}{HTML}{FEF2F2}
+\definecolor{BrandGold}{HTML}{C8923B}
+\definecolor{BrandGoldDark}{HTML}{9A6310}
+\definecolor{BrandGoldSoft}{HTML}{FDF8EE}
+\definecolor{InkDark}{HTML}{1E293B}
+\definecolor{InkMuted}{HTML}{475569}
+\definecolor{LineGray}{HTML}{E2E8F0}
+\definecolor{SoftBg}{HTML}{F8FAFC}
+\definecolor{SafeGreen}{HTML}{047857}
+\definecolor{SafeGreenSoft}{HTML}{ECFDF5}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=BrandRedDark,
+  urlcolor=BrandRed,
+  citecolor=BrandGoldDark,
+  pdftitle={非诚勿扰婚恋平台全量功能说明书（V5.5）},
+  pdfauthor={非诚勿扰婚恋平台}
+}
+
+% ==================== 全局排版与标题风格 ====================
+\linespread{1.28}
+\setlength{\parskip}{4pt}
+\setlist[itemize]{leftmargin=1.6em, itemsep=2.5pt, topsep=3pt, parsep=0pt}
+\setlist[enumerate]{leftmargin=1.8em, itemsep=3pt, topsep=3pt, parsep=0pt}
+
+\titleformat{\section}
+  {\Large\bfseries\color{BrandRedDark}}
+  {\colorbox{BrandRed}{\color{white}\normalsize\bfseries\;\thesection\;}}
+  {0.6em}
+  {}
+  [\vspace{3pt}\color{BrandGold}\titlerule]
+
+\titleformat{\subsection}
+  {\large\bfseries\color{InkDark}}
+  {\color{BrandRed}\thesubsection}
+  {0.55em}
+  {}
+
+\titleformat{\subsubsection}
+  {\normalsize\bfseries\color{BrandGoldDark}}
+  {\thesubsubsection}
+  {0.5em}
+  {}
+
+\renewcommand{\cftsecleader}{\cftdotfill{\cftdotsep}}
+
+% ==================== 页眉与页脚 ====================
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{InkMuted} 非诚勿扰婚恋平台（xiao.uno）}
+\fancyhead[R]{\small\color{InkMuted} 全量功能说明书 · V5.5 正式版}
+\fancyfoot[L]{\small\color{InkMuted} 仅供内部运营、管理培训与业务规范使用}
+\fancyfoot[R]{\small\color{BrandRedDark}\bfseries 第 \thepage\ 页}
+\renewcommand{\headrulewidth}{0.5pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{LineGray}\leaders\hrule height \headrulewidth\hfill}}
+
+% ==================== 信息框与徽章宏 ====================
+\newtcolorbox{calloutinfo}[1][提示说明]{
+  colback=BrandGoldSoft,
+  colframe=BrandGoldDark,
+  colbacktitle=BrandGoldDark,
+  coltitle=white,
+  fonttitle=\bfseries\small,
+  title={#1},
+  boxrule=0.7pt,
+  leftrule=3pt,
+  arc=4pt,
+  top=6pt, bottom=6pt, left=9pt, right=9pt,
+  breakable
+}
+
+\newtcolorbox{calloutwarn}[1][隐私与安全红线]{
+  colback=BrandRedSoft,
+  colframe=BrandRedDark,
+  colbacktitle=BrandRedDark,
+  coltitle=white,
+  fonttitle=\bfseries\small,
+  title={#1},
+  boxrule=0.7pt,
+  leftrule=3pt,
+  arc=4pt,
+  top=6pt, bottom=6pt, left=9pt, right=9pt,
+  breakable
+}
+
+\newtcolorbox{calloutgreen}[1][业务核心价值]{
+  colback=SafeGreenSoft,
+  colframe=SafeGreen,
+  colbacktitle=SafeGreen,
+  coltitle=white,
+  fonttitle=\bfseries\small,
+  title={#1},
+  boxrule=0.7pt,
+  leftrule=3pt,
+  arc=4pt,
+  top=6pt, bottom=6pt, left=9pt, right=9pt,
+  breakable
+}
+
+\newcommand{\route}[1]{\texttt{\small\color{BrandRedDark}#1}}
+\newcommand{\tagpill}[1]{\tcbox[on line,boxsep=1.2pt,left=3.5pt,right=3.5pt,top=1pt,bottom=1pt,colback=BrandRedSoft,colframe=BrandRed!45,arc=2.5pt]{\scriptsize\bfseries\color{BrandRedDark}#1}}
+\newcommand{\goldpill}[1]{\tcbox[on line,boxsep=1.2pt,left=3.5pt,right=3.5pt,top=1pt,bottom=1pt,colback=BrandGoldSoft,colframe=BrandGold!70,arc=2.5pt]{\scriptsize\bfseries\color{BrandGoldDark}#1}}
+\newcommand{\okmark}{\textcolor{SafeGreen}{\bfseries 支持}}
+\newcommand{\nomark}{\textcolor{InkMuted}{无}}
+\newcommand{\cfgmark}{\textcolor{BrandGoldDark}{\bfseries 可配置}}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\begin{document}
+
+% ==================== 封面页 ====================
+\begin{titlepage}
+  \thispagestyle{empty}
+  \begin{tikzpicture}[remember picture, overlay]
+    \fill[BrandRedDark] (current page.north west) rectangle ([yshift=-7.0cm]current page.north east);
+    \fill[BrandGold] ([yshift=-7.0cm]current page.north west) rectangle ([yshift=-7.25cm]current page.north east);
+    \fill[BrandGoldSoft] (current page.south west) rectangle ([yshift=2.2cm]current page.south east);
+  \end{tikzpicture}
+
+  \vspace*{0.35cm}
+  \noindent{\color{BrandGoldSoft}\large\bfseries 非诚勿扰婚恋 · 线上实名交友与红娘管理平台}
+
+  \vspace{0.45cm}
+  \noindent{\color{white}\fontsize{28}{34}\selectfont\bfseries 全量功能说明书}
+
+  \vspace{0.35cm}
+  \noindent{\color{BrandGoldSoft}\Large 按职能角色与业务模块全景解析（V5.5 正式版）}
+
+  \vspace{2.55cm}
+  \begin{tcolorbox}[
+    colback=white,
+    colframe=LineGray,
+    boxrule=0.8pt,
+    arc=6pt,
+    top=14pt, bottom=14pt, left=16pt, right=16pt
+  ]
+    \renewcommand{\arraystretch}{1.45}
+    \begin{tabularx}{\textwidth}{L{3.2cm} Y}
+      \textbf{\color{BrandRedDark}适用平台} & 「非诚勿扰婚恋」线上服务平台（公网域名：\url{https://xiao.uno}） \\
+      \textbf{\color{BrandRedDark}文档版本} & \textbf{V5.5 正式生产版}（覆盖 V1.0 至 V5.5 全部上线能力） \\
+      \textbf{\color{BrandRedDark}涵盖职能} & 总管理员（Admin）、专属红娘（Matchmaker）、全等级 C 端嘉宾（访客 / 免费 / 三档 VIP / 已脱单） \\
+      \textbf{\color{BrandRedDark}核心定位} & 集「拉新锁客防撞单 + 实名交友广场 + VIP 商业化变现 + 人工 7 阶段牵线 + 社区治理与企业风控」于一体的婚恋机构全链路业务系统 \\
+      \textbf{\color{BrandRedDark}编制日期} & 2026 年 12 月 \\
+    \end{tabularx}
+  \end{tcolorbox}
+
+  \vspace{1.0cm}
+  \begin{calloutgreen}[阅读导航建议]
+    \begin{itemize}
+      \item \textbf{机构负责人 / 总管理员}：重点查阅 \textbf{第 2 章（总管理员全量职能）} 与 \textbf{第 5 章（隐私合规、群机器人与灾备体系）}。
+      \item \textbf{一线红娘顾问}：重点查阅 \textbf{第 3 章（红娘工作台与权限边界）} 及配套《新客户极速建号与快速上手手册》。
+      \item \textbf{市场运营 / 销售转化}：重点查阅 \textbf{第 4 章（各等级客户权限、三档 VIP 权益与可配置配额矩阵）}。
+    \end{itemize}
+  \end{calloutgreen}
+
+  \vfill
+  \begin{center}
+    {\small\color{InkMuted} 非诚勿扰婚恋平台内部技术与业务规范文档 · 严禁对外泄露内部后台入口}
+  \end{center}
+\end{titlepage}
+
+% ==================== 目录页 ====================
+\pagenumbering{roman}
+\tableofcontents
+\clearpage
+\pagenumbering{arabic}
+
+% ============================================================================
+\section{平台架构定位、角色体系与业务闭环总览}
+% ============================================================================
+
+「非诚勿扰婚恋」平台专为实体/线上婚恋工作室设计，围绕\textbf{「真实实名交友、红娘提成归属保护、VIP 商业化转化、人工 1 对 1 精准牵线、低成本自动化运维」}五大目标打造。
+
+\subsection{三端严格隔离的入口架构}
+
+为杜绝 C 端客户误触员工登录或被竞品窥探管理体系，系统实行严格的三端路由与权限隔离：
+
+\begin{table}[htbp]
+  \centering
+  \caption{平台三端角色入口与隔离边界}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{L{2.8cm} L{3.6cm} L{3.2cm} Y}
+    \toprule
+    \textbf{角色端} & \textbf{核心入口路径} & \textbf{身份鉴权方式} & \textbf{核心边界与安全隔离规则} \\
+    \midrule
+    \textbf{总管理员端} & \route{/login} $\rightarrow$ \route{/admin/*} & 员工账号 + 强密码 JWT（免明文查看上限） & 掌管全机构客户、公海派单、团队管理、提成结算、VIP 定价配额、风控审计、系统设置与灾备。 \\
+    \textbf{红娘工作台} & \route{/login} $\rightarrow$ \route{/m/*} & 红娘账号 + 密码 JWT（首次强制改密） & 仅可查看与操作\textbf{名下归属客户}及其牵线/审核单；查看明文手机号受单日上限监控，无权越权改派或删库。 \\
+    \textbf{客户 C 端} & \route{/}、\route{/f/:code}、\route{/g/:guestCode}、\route{/client/*} & 手机号或嘉宾编号 \texttt{FC-XXXXXX} + 密码 + 图形验证码 & \textbf{全站零员工入口}（严禁出现任何后台或红娘登录链接）；仅展示脱敏资料，严禁暴露真实姓名、手机号、身份证与原始 IP。 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{端到端全业务闭环流程图}
+
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+    node distance=0.55cm and 0.65cm,
+    box/.style={rectangle, rounded corners=4pt, draw=BrandRed!75, fill=BrandRedSoft, text width=2.55cm, minimum height=1.05cm, align=center, font=\footnotesize\bfseries, text=InkDark},
+    goldbox/.style={rectangle, rounded corners=4pt, draw=BrandGold, fill=BrandGoldSoft, text width=2.55cm, minimum height=1.05cm, align=center, font=\footnotesize\bfseries, text=BrandGoldDark},
+    greenbox/.style={rectangle, rounded corners=4pt, draw=SafeGreen, fill=SafeGreenSoft, text width=2.55cm, minimum height=1.05cm, align=center, font=\footnotesize\bfseries, text=SafeGreen},
+    arrow/.style={-{Stealth[length=5pt]}, thick, color=InkMuted}
+  ]
+    \node[box] (n1) {1. 拉新与登记\\{\scriptsize 专属扫码 / 自由注册\\红娘极速建档}};
+    \node[box, right=of n1] (n2) {2. 防撞单锁客\\{\scriptsize 90天指纹归属\\或公海批量派单}};
+    \node[goldbox, right=of n2] (n3) {3. 核验与上架\\{\scriptsize 6维核验金标\\脱敏上架广场}};
+    \node[goldbox, right=of n3] (n4) {4. 广场与互动\\{\scriptsize 心动/看过我/三观\\缘分匿名留言墙}};
+
+    \node[goldbox, below=0.95cm of n4] (n5) {5. VIP 变现\\{\scriptsize 季度/年度/尊享\\付费墙与双配额}};
+    \node[box, left=of n5] (n6) {6. 7阶段牵线\\{\scriptsize 匿名隐私解锁\\红娘全程跟进}};
+    \node[greenbox, left=of n6] (n7) {7. 牵手成双\\{\scriptsize 自动脱单下架\\喜报与弹幕播报}};
+    \node[greenbox, left=of n7] (n8) {8. 提成与审计\\{\scriptsize 业绩批量结算\\群通知与每日冷备}};
+
+    \draw[arrow] (n1) -- (n2);
+    \draw[arrow] (n2) -- (n3);
+    \draw[arrow] (n3) -- (n4);
+    \draw[arrow] (n4) -- (n5);
+    \draw[arrow] (n5) -- (n6);
+    \draw[arrow] (n6) -- (n7);
+    \draw[arrow] (n7) -- (n8);
+  \end{tikzpicture}
+  \caption{非诚勿扰婚恋平台全链路业务流转闭环}
+\end{figure}
+
+% ============================================================================
+\section{总管理员（Admin）全量职能与功能详解}
+% ============================================================================
+
+总管理员拥有平台最高管理权限，侧边栏集成 \textbf{10 大核心管理模块}（含待办红点角标实时推送），同时支持一键预览 C 端交友圈首页（\route{/}）及切换至个人红娘工作台（\route{/m/dashboard}）。
+
+\subsection{总览与业绩看板（\route{/admin/dashboard}）}
+\begin{itemize}
+  \item \textbf{核心 KPI 实时汇总}：总客户档案数、今日/本月新增客户数、已成交/已结算单数、活跃红娘人数、待处理牵线单、待审资料变更及待处置举报数。
+  \item \textbf{全链路转化漏斗}：直观呈现「新提交 $\rightarrow$ 已核实有效 $\rightarrow$ 跟进/匹配中 $\rightarrow$ 已成交 $\rightarrow$ 已结提成」各阶段客户沉淀与转化率。
+  \item \textbf{红娘业绩排行榜}：按收客量、核实率、成交金额与提成贡献对比团队表现，支持辅助激励与绩效复盘。
+  \item \textbf{财务与存储速览}：待结提成总额提示，以及 40G 磁盘占用状态条（达 85\% 红色预警或 95\% 熔断时自动弹出全屏告警）。
+\end{itemize}
+
+\subsection{红娘团队管理（\route{/admin/matchmakers}）}
+\begin{itemize}
+  \item \textbf{账号全生命周期管理}：新建红娘账号（自动分配唯一推广码 \texttt{qrCode} 与默认登记表单）、编辑基本信息、一键重置登录密码（下次登录强制改密）、停用/重新启用账号。
+  \item \textbf{负责地区与总管备注（V5.5 新增）}：支持为每位红娘录入\textbf{负责地区}（如「杭州·滨江 / 常州天宁」，最多 60 字）与\textbf{总管备注}（如「擅长 90 后高学历资源 / 周末值班」，最多 300 字）。在红娘列表以清晰地区标签和备注展示，支持\textbf{按姓名、账号、手机号、推广码、负责地区、总管备注全字段实时检索}，并在各类派单下拉框及企业群 Webhook 通知中自动带出地区标识。
+  \item \textbf{离职与停用兜底保护}：停用红娘后，其流落在外的旧海报可按全局策略自动转入「公海管理员名下（默认推荐，不流失客户）」或直接拦截提示停用。
+\end{itemize}
+
+\subsection{全量客户、公海批量派单与提成核算（\route{/admin/submissions}）}
+\begin{itemize}
+  \item \textbf{多维度组合检索}：支持按归属红娘（带地区/备注标识）、客户状态（6 态）、性别、是否撞单、是否上架广场、会员等级、关键词（姓名/编号/城市/职业/择偶标准）及提交时间段精准筛选。
+  \item \textbf{公海待分配一键筛选与批量派单（V5.5 新增）}：
+    \begin{itemize}
+      \item 官网自然流量自由登记客户（未携带特定红娘码）或停用红娘兜底客户默认落入\textbf{总管理员公海}。
+      \item 列表顶部提供醒目的一键筛选按钮 \tagpill{公海待分配 (N)}，一键切出全部待分配客户；勾选后点击\textbf{「批量派单给红娘」}（单批支持 1--200 人），支持按地区/备注搜索目标红娘、填写派单原因及勾选「同步刷新防撞单保护期」。
+      \item 后端采用事务原子执行：同步变更归属红娘、更新防撞单指纹表、写入交接审计日志，并自动向企业工作群推送批量派单战报。
+    \end{itemize}
+  \item \textbf{极速手动建档与单客全能抽屉}：支持总管代录新客并指定归属红娘、同步设置登录密码与开通 VIP；在宽屏居中详情弹窗中可免限次解密明文联系方式、补录编辑档案、管理 6 维核验金标、查看智能匹配推荐、上下架广场、开通/续费/升档 VIP、重置客户密码、生成脱敏推荐海报/打印简报、单客改派归属。
+  \item \textbf{提成核算与批量结算}：支持单客录入成交金额与应结红娘提成，以及勾选多位已成交客户执行\textbf{一键批量结算}并留痕。
+  \item \textbf{空间瘦身与彻底注销}：支持对历史客户「仅清理生活照释放磁盘（保留文字档案与提成记录）」或「彻底注销删除档案」（触发高危安全审计与群告警）。
+\end{itemize}
+
+\subsection{牵线意向单全局监管（\route{/admin/requests}）}
+\begin{itemize}
+  \item 查看全机构所有红娘名下的牵线申请，支持按 7 阶段状态与关键词筛选，可直接介入推进进度、填写进展记录、选择快捷话术或主动为任意两位合规嘉宾发起官方牵线。
+  \item \textbf{匿名来信牵线双向身份解锁控制（V5.4 新增）}：源自缘分留言墙「匿名喊话/树洞」的牵线单，系统默认开启双向隐私锁（双方在 C 端均仅见匿名化名，完全隐藏真实嘉宾编号、照片、年龄与城市）。仅当总管或归属红娘核实双方意愿、推进至有效阶段并\textbf{显式勾选解锁身份}后，才向双方展示脱敏真实档案（已关闭单严禁解锁）。
+\end{itemize}
+
+\subsection{资料变更审核（\route{/admin/profile-requests}）}
+\begin{itemize}
+  \item 客户在 C 端自主修改核心资料（年龄/身高/学历/收入/择偶标准等）或上传新生活照时，系统进入审核队列而非直接上线，防止虚假包装或违禁图片污染广场。
+  \item 总管可查看「修改前 vs 修改后」逐项差异对照及待审照片预览，一键「通过并同步生效」或「驳回并填写原因」。
+\end{itemize}
+
+\subsection{牵手喜报与脱单成双管理（\route{/admin/celebrations}）}
+\begin{itemize}
+  \item \textbf{自动喜报与手动录入}：当任意牵线单推进至「牵线成功」时，系统自动标记双方为「已牵手脱单」、自动从广场下架防打扰，并可自动生成脱敏牵手喜报；总管亦可手动录入线下撮合成功的喜报、置顶、隐藏或编辑文案。
+  \item \textbf{广场喜报滚动条配置}：可配置是否启用广场喜报滚动、展示条数上限（1--50 条）、滚动模式（连续无缝滚动 / 步进翻页）及排序策略（最新自动优先 / 人工置顶优先）。
+\end{itemize}
+
+\subsection{缘分留言墙治理（\route{/admin/board}）}
+\begin{itemize}
+  \item 全面管理「情感树洞、匿名喊话、择偶讨论、红娘答疑」四大板块的帖子与楼层回复，后台可直接溯源发帖/回复人真实姓名、嘉宾编号及归属红娘（前台仍严格匿名）。
+  \item 支持\textbf{发布官方置顶话题}（带官方红娘认证标识）、置顶/取消置顶、隐藏/恢复/删除帖子及回复。
+  \item \textbf{违规禁言与敏感词库}：支持对违规用户执行 3 天 / 7 天 / 30 天 / 永久禁言与一键解封；支持在线维护自定义敏感词库（最多 4000 字，自动联动防跳单内容卫士即时拦截）。
+\end{itemize}
+
+\subsection{举报风控处置中心（\route{/admin/reports}）}
+\begin{itemize}
+  \item 集中受理客户针对「嘉宾档案」或「留言墙帖子」提交的 6 类举报（虚假资料/照骗、疑似已婚/隐瞒婚史、言语不当/骚扰引流、广告营销/杀猪盘嫌疑、内容低俗/违规、其他）。
+  \item 支持标记「已核实处置」或「驳回/误报」并留存处置备注，处置记录全程审计可查；新举报同步触发企业群即时风控告警。
+\end{itemize}
+
+\subsection{安全审计中心与防撞单指纹管理（\route{/admin/audit}）}
+\begin{itemize}
+  \item \textbf{17 类全量操作审计日志}：自动记录首次扫码归属、撞单锁定、超期重绑、管理员改派、明文查看、触发明文查看上限、档案修改、提成更新、数据导出、存储清理、彻底注销、客户隐身、资料审核、VIP 变更、社区禁言、社区巡查处置及指纹管理，支持按操作类型与关键词检索。
+  \item \textbf{当日红娘明文查看用量监控}：实时统计每位红娘当日解密客户明文手机号/身份证次数，超限自动拦截并红色预警，严防飞单与批量拖库。
+  \item \textbf{防撞单指纹管理（V5.3.1 新增，总管独占）}：支持输入明文 11 位手机号或 18 位身份证号进行\textbf{精确 HMAC 反向定位}，查看归属红娘、保护期到期日与脱敏线索提示；支持一键「提前解锁（清零保护期）」、「彻底删除指纹」及「清理已过期指纹」，彻底解决客户归属纠纷与特殊放行需求。
+\end{itemize}
+
+\subsection{存储清理与系统设置（\route{/admin/storage}）}
+
+为保持后台简洁清晰，本页面全部 \textbf{5 大运维与全局配置模块及子区块均默认折叠}，折叠态直接呈现核心状态摘要，点击即可按需展开：
+
+\begin{enumerate}
+  \item \textbf{一、40G 服务器空间实时监控}：展示已用/总配额百分比、三级阈值刻度（默认 70\% 提醒 / 85\% 严重预警 / 95\% 熔断暂停传图）、照片/数据库/客户数/照片张数/保护指纹明细及按月空间占用分布。
+  \item \textbf{二、数据归档导出与安全清理工作流}：强制引导「第一步先打包导出 ZIP 备份（含明文客户 Excel 及可选生活照，支持按日期/红娘/状态筛选）$\rightarrow$ 第二步输入管理员密码安全清理（支持仅清旧照片保留文字记录，或同时删记录与照片，并执行 SQLite \texttt{VACUUM} 回收空间，且严格保留未过期防撞单指纹）」。
+  \item \textbf{三、数据库冷备与异地灾备}：展示服务器每日 03:30 自动 SQLite WAL 无锁冷备清单（份数、体积、最新时间），内置一键复制命令指引（零成本 Workbench 本地拉取留存 14 份，或阿里云 OSS 异地同步）。
+  \item \textbf{四、VIP 商业化规则与全特权配额中心（V5.4 全面可配置）}：
+    \begin{itemize}
+      \item \textbf{4 项准入与付费墙开关}：人工牵线仅限 VIP（及普通免费嘉宾可体验牵线次数 0--99 次）、「谁心动了我」仅限 VIP、「谁看过我」仅限 VIP、留言墙发帖/回复需红娘核验+身份证，以及未登录访客广场预览上限（1--100 人，默认 6 人）。
+      \item \textbf{三档 VIP 默认权益模板}：统一配置季度 VIP、年度 VIP、尊享一对一 VIP 的默认有效天数、默认人工牵线次数（0 = 不限次）与默认线下约见次数（0 = 不限次），红娘开卡自动带出。
+      \item \textbf{老会员配额可选批量同步}：修改三档 VIP 配额后，可按需勾选「同步至全部生效中的老会员」（不低于已用次数、不改原到期时间、自动记账，不涉及过期会员）。
+      \item \textbf{社区留言与回复 6 项配额}：分别配置普通嘉宾与 VIP 嘉宾的每日发帖上限、每日回复上限与单帖回复楼层容量。
+    \end{itemize}
+  \item \textbf{五、系统业务规则与企业群机器人告警设置}：
+    \begin{itemize}
+      \item \textbf{基础与安全策略}：机构名称、撞单保护期天数（1--3650 天，默认 90 天）、单客户最大上传照片数（1--9 张，默认 5 张）、停用红娘旧二维码策略、三级磁盘预警阈值、红娘单日明文查看上限（默认 30 次/日）。
+      \item \textbf{Webhook 群机器人与 10 类事件精细控制矩阵}：支持企业微信、钉钉、飞书与自定义 JSON Webhook（粘贴 URL 自动识别平台），内置测试推送与\textbf{每日定时运营早报}（北京时间指定整点自动播报昨日新增、撞单、待跟进、7 天内保护期及 VIP 到期预警、待结提成与磁盘空间）。10 类业务/风控/激励事件支持逐项开关（并预设「全开推荐 / 仅核心风控」快捷方案），所有通知自带红娘姓名、地区与编号，且\textbf{严禁播报 VIP 具体成交金额}。
+    \end{itemize}
+\end{enumerate}
+
+% ============================================================================
+\section{红娘（Matchmaker）全量职能与工作台详解}
+% ============================================================================
+
+红娘工作台适配电脑端左侧导航与手机端底部 4 栏 + 顶部「更多」菜单，覆盖红娘日常\textbf{「拉新锁客 $\rightarrow$ 核验建档 $\rightarrow$ 上架推广 $\rightarrow$ 牵线跟进 $\rightarrow$ 促单开卡」}全部高频动作。
+
+\subsection{六大核心工作模块}
+
+\begin{enumerate}
+  \item \textbf{我的客户（\route{/m/dashboard}）}：
+    \begin{itemize}
+      \item \textbf{今日待办与跟进条}：高亮提醒今日到期/逾期需回访客户、新注册待核实客户、VIP 即将到期续费客户及保护期即将到期客户。
+      \item \textbf{极速手动建档}：线下或微信收到客户资料时，30 秒内录入姓名、性别、手机号（必填），可选填微信号、身份证（自动校验并回填出生日期与年龄）、学历房车择偶标准、初始交友圈登录密码及同步开通 VIP。
+      \item \textbf{客户全能详情抽屉}：查看与补录资料、新增分类跟进记录（沟通联系/资料核实/方案匹配/线下约见/签约成交/其他，支持设置下次提醒时间）、\textbf{一键点亮 6 维人工核验金标}（实名已核、学历已核、房产已核、购车已核、收入已核、单身承诺）、智能匹配推荐同城/三观契合人选、\textbf{一键发布/下架交友广场}、开通或续费 VIP（自动带出总管预设模板，可按单客协议微调并核销牵线/约见次数）、生成高清脱敏推荐海报与可打印档案简报、一键生成/重置客户临时密码并复制微信欢迎话术。
+      \item \textbf{明文查看与防撞单提醒}：客户手机号/身份证默认脱敏展示，点击「解密查看」计入当日配额并记入安全审计；遇到 90 天保护期内重复扫码的撞单客户，系统明确提示归属锁定的原红娘，彻底杜绝内部抢单扯皮。
+    \end{itemize}
+  \item \textbf{牵线意向（\route{/m/requests}）}：
+    \begin{itemize}
+      \item 实时红点提醒待受理牵线单；支持\textbf{ 7 阶段全周期推进}（已提交待受理 $\rightarrow$ 红娘已沟通 $\rightarrow$ 对方了解中 $\rightarrow$ 双方有意向 $\rightarrow$ 已安排约见 $\rightarrow$ 牵线成功 / 暂不合适已结束），每步均内置一键快捷反馈话术并同步更新客户端进度时间轴。
+      \item \textbf{匿名牵线隐私锁处理}：遇到留言墙匿名发起的牵线单，系统明确提示来源为匿名帖；在推进至「双方有意向 / 已安排约见 / 牵线成功」时，红娘确认勾选「解锁双方脱敏身份」后，客户端双方才可见彼此真实档案。
+      \item 支持红娘主动为名下客户发起牵线；推进至「牵线成功」时可一键标记双人脱单下架并发布喜报。
+    \end{itemize}
+  \item \textbf{资料变更审核（\route{/m/profile-requests}）}：仅处理名下客户自助提交的资料/照片修改申请，逐项比对后通过或驳回。
+  \item \textbf{留言墙巡查（\route{/m/board}）}：专属防跳单巡查视图，仅针对名下归属客户展示脱敏姓名与嘉宾编号提示（其他红娘客户仍严格匿名），便于红娘及时响应客户情感诉求、制止私下留联系方式跳单。
+  \item \textbf{表单配置（\route{/m/form}）}：自定义个人专属登记表的主标题、副标题、简介、主题配色、展示联系微信号（客户提交成功与找回密码时自动展示），以及灵活增删自定义扩展提问（单行/多行/单选/多选）。
+  \item \textbf{我的二维码（\route{/m/qrcode}）}：查看与一键复制专属登记链接（\route{/f/专属码}），一键合成并保存高清品牌推广海报用于朋友圈、小红书、抖音或线下门店张贴。
+\end{enumerate}
+
+\subsection{总管理员与红娘职能权限边界对照}
+
+\begin{table}[htbp]
+  \centering
+  \caption{总管理员与红娘核心权限边界对照表}
+  \renewcommand{\arraystretch}{1.26}
+  \begin{tabularx}{\textwidth}{L{4.8cm} C{2.3cm} C{2.3cm} Y}
+    \toprule
+    \textbf{功能模块 / 关键操作} & \textbf{总管理员} & \textbf{红娘} & \textbf{权限隔离说明} \\
+    \midrule
+    查看/编辑客户档案、跟进、上架广场 & 全机构 & 仅本人名下 & 跨红娘越权访问由服务端严格拦截（403） \\
+    明文查看客户手机号 / 身份证 & 无上限 & 单日限额 & 红娘默认 30 次/日，超限拦截并告警 \\
+    公海一键筛选、单客改派与批量派单 & \okmark & \nomark & 仅总管理员可调整客户归属 \\
+    提成金额核算与批量结算 & \okmark & 只读本人 & 红娘仅见本人名下提成状态，不可篡改 \\
+    红娘建号、地区/备注、停用与改密 & \okmark & \nomark & 团队人事与权限仅总管维护 \\
+    为客户开通 / 续费 / 调整 VIP & \okmark & 仅本人名下 & 默认带出总管预设，留存全量会员流水 \\
+    VIP 付费墙、全配额与老会员同步 & \okmark & \nomark & 商业化全局定价策略总管独占 \\
+    留言墙禁言、删帖与自定义敏感词 & \okmark & 仅巡查名下 & 红娘仅可辅助巡查，处分权归总管 \\
+    举报风控中心、防撞单指纹反查解锁 & \okmark & \nomark & 涉及全局风控与跨员归属仲裁 \\
+    全量导出 ZIP、磁盘清理、Webhook 矩阵 & \okmark & \nomark & 杜绝普通员工批量导出客户资料 \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\clearpage
+% ============================================================================
+\section{各等级客户权限与功能全景详解}
+% ============================================================================
+
+客户 C 端采用移动端优先的轻量化体验，底部固定 \textbf{4 大核心标签栏}（\textbf{缘分广场}、\textbf{留言墙}、\textbf{牵线}、\textbf{我的}），桌面端同步提供 12 轨道柔和悬浮喜报/树洞氛围弹幕（悬停单条暂停、点击弹窗查阅）。
+
+\subsection{客户分层体系说明}
+
+平台客户按登录状态、核验状态、VIP 付费等级及婚恋状态共分为 \textbf{6 类身份层级}：
+
+\begin{enumerate}
+  \item \textbf{未登录访客（Guest）}：无需注册即可直接打开 \url{https://xiao.uno} 体验交友圈，可预览精选嘉宾脱敏卡片（默认上限 \textbf{6 位}，总管可在 1--100 位间调整）、浏览脱敏公开名片链接（\route{/g/:guestCode}）与顶部牵手喜报；超出预览上限或点击点赞/心动/查看详情/发帖时，平滑引导登录或扫码登记。
+  \item \textbf{已登录未核验新客（Unverified）}：完成扫码或官网自由登记并设置登录密码后即自动登录。可浏览完整广场列表、查看嘉宾完整脱敏资料与择偶标准、编辑个人档案/灵魂标签/6 题婚恋三观、发起心动点赞、联系专属红娘；在默认安全策略开启时，需等待红娘核实身份（状态变为「已核实有效」及以上）并补录 18 位身份证号后，方可在留言墙发帖与回复。
+  \item \textbf{普通免费嘉宾（Free，已实名核验）}：
+    \begin{itemize}
+      \item 享有完整广场浏览、多条件筛选（性别/城市/年龄/学历）、智能缘分契合度与 6 题婚恋三观默契对碰、发送/取消心动、互相拉黑与内容举报、自主暂时隐身（暂停广场展示）、专属脱敏名片分享（微信分享自动带出动态脱敏标题与封面图）。
+      \item \textbf{商业化转化引导位}：默认状态下，发起人工 1 对 1 牵线、查看「谁心动了我」明文列表及查看「谁看过我」完整访客列表均需开通 VIP（免费嘉宾可看到真实心动人数、访客人数与高斯模糊预览卡，一键复制专属红娘微信升级；总管亦可在后台随时调整免费体验牵线次数或关闭任意付费墙）。
+      \item \textbf{缘分留言墙免费配额}：默认每日最多发帖 \textbf{5 条}、每日最多回复 \textbf{30 条}、单帖回复楼层上限 \textbf{5 条}（均可在后台调整）。
+    \end{itemize}
+  \item \textbf{季度 VIP（\texttt{vip\_quarter} · 入门尊享）}：默认有效期 \textbf{90 天}，含 \textbf{3 次}人工 1 对 1 牵线额度与 \textbf{1 次}线下约见额度；生效期内全面解锁「谁心动了我」与「谁看过我」完整脱敏访客卡片，享有 VIP 高配额社区互动权限与尊贵标识。
+  \item \textbf{年度 VIP（\texttt{vip\_year} · 主力推荐）}：默认有效期 \textbf{365 天}，含 \textbf{12 次}人工 1 对 1 牵线额度与 \textbf{4 次}线下约见额度，适合有稳定脱单计划的中长期会员，享有全部 VIP 特权与高配额。
+  \item \textbf{尊享一对一 VIP（\texttt{vip\_exclusive} · 高客单专属）}：默认有效期 \textbf{365 天}，含 \textbf{不限次（0）}人工 1 对 1 牵线额度与 \textbf{10 次}线下约见额度，由专属红娘提供深度定制寻人与高频约见排期服务。
+\end{enumerate}
+
+\begin{calloutinfo}[特殊状态说明：VIP 过期 / 自主隐身 / 已牵手脱单]
+  \begin{itemize}
+    \item \textbf{VIP 已过期}：自动回落为普通免费嘉宾权限，但历史牵线进展、已互选记录与个人档案完整保留；续费后立即恢复全部 VIP 权益。
+    \item \textbf{自主暂停展示（隐身）}：嘉宾在「我的 $\rightarrow$ 设置」中随时可开启暂停展示，开启后立即从公开广场隐藏，不接收新牵线，同时向红娘工作群推送挽留提醒；随时可一键恢复。
+    \item \textbf{已牵手脱单（Paired）}：牵线成功后双方自动标记已牵手并从广场下架，系统防误操作禁止再被批量上架或接收新牵线申请，守护双方稳定交往。
+  \end{itemize}
+\end{calloutinfo}
+
+\subsection{各等级客户全维度权限与配额矩阵表}
+
+下表严格对应 V5.5 生产环境默认配置；标注「\cfgmark」的项均支持总管理员在后台\textbf{无需重启即时调整}。
+
+\begin{longtable}{L{3.7cm} C{1.65cm} C{2.0cm} C{2.25cm} C{2.25cm} C{2.45cm}}
+  \caption{非诚勿扰婚恋平台各等级客户权限与默认配额总表（V5.5）} \\
+  \toprule
+  \textbf{功能 / 特权项目} & \textbf{未登录访客} & \textbf{普通免费嘉宾} & \textbf{季度 VIP} & \textbf{年度 VIP} & \textbf{尊享一对一 VIP} \\
+  \midrule
+  \endfirsthead
+  \toprule
+  \textbf{功能 / 特权项目} & \textbf{未登录访客} & \textbf{普通免费嘉宾} & \textbf{季度 VIP} & \textbf{年度 VIP} & \textbf{尊享一对一 VIP} \\
+  \midrule
+  \endhead
+  \midrule
+  \multicolumn{6}{r}{\footnotesize\color{InkMuted}（续下页）} \\
+  \endfoot
+  \bottomrule
+  \endlastfoot
+
+  \textbf{默认有效期} & -- & 长期免费 & 90 天（\cfgmark） & 365 天（\cfgmark） & 365 天（\cfgmark） \\
+  \textbf{广场浏览嘉宾人数} & 默认 6 位（\cfgmark） & 无限制 & 无限制 & 无限制 & 无限制 \\
+  \textbf{筛选与择偶标准查看} & 基础预览 & \okmark & \okmark & \okmark & \okmark \\
+  \textbf{智能契合度 \& 三观对碰} & \nomark & \okmark & \okmark & \okmark & \okmark \\
+  \textbf{表达心动 / 双向互选} & \nomark & \okmark & \okmark & \okmark & \okmark \\
+  \textbf{个人脱敏名片动态分享} & 可看他人 & \okmark & \okmark & \okmark & \okmark \\
+  \midrule
+  \textbf{人工 1 对 1 牵线次数} & \nomark & 默认 0 次（\cfgmark） & \textbf{3 次}（\cfgmark） & \textbf{12 次}（\cfgmark） & \textbf{不限次}（\cfgmark） \\
+  \textbf{线下 1 对 1 约见次数} & \nomark & \nomark & \textbf{1 次}（\cfgmark） & \textbf{4 次}（\cfgmark） & \textbf{10 次}（\cfgmark） \\
+  \textbf{7 阶段牵线实时进度} & \nomark & 发起后可见 & \okmark & \okmark & \okmark \\
+  \textbf{「谁心动了我」完整列表} & \nomark & 模糊人数预览（\cfgmark） & \okmark\ 解锁 & \okmark\ 解锁 & \okmark\ 解锁 \\
+  \textbf{「谁看过我」完整访客} & \nomark & 模糊足迹预览（\cfgmark） & \okmark\ 解锁 & \okmark\ 解锁 & \okmark\ 解锁 \\
+  \midrule
+  \textbf{留言墙浏览 \& 点赞} & 仅浏览 & \okmark & \okmark & \okmark & \okmark \\
+  \textbf{留言墙发帖/回复准入} & \nomark & 需核验+身份证（\cfgmark） & 需核验+身份证（\cfgmark） & 需核验+身份证（\cfgmark） & 需核验+身份证（\cfgmark） \\
+  \textbf{留言墙每日发帖上限} & \nomark & 5 条/日（\cfgmark） & 40 条/日（\cfgmark） & 40 条/日（\cfgmark） & 40 条/日（\cfgmark） \\
+  \textbf{留言墙每日回复上限} & \nomark & 30 条/日（\cfgmark） & 200 条/日（\cfgmark） & 200 条/日（\cfgmark） & 200 条/日（\cfgmark） \\
+  \textbf{单帖回复楼层容量} & \nomark & 5 条/帖（\cfgmark） & 50 条/帖（\cfgmark） & 50 条/帖（\cfgmark） & 50 条/帖（\cfgmark） \\
+  \textbf{匿名喊话 \texttt{@} 密信提醒} & \nomark & \okmark & \okmark & \okmark & \okmark \\
+  \textbf{匿名帖私密牵线隐私锁} & \nomark & 受牵线权限控制 & \okmark（双盲保护） & \okmark（双盲保护） & \okmark（双盲保护） \\
+  \midrule
+  \textbf{自助资料/照片修改申请} & \nomark & \okmark（需审核） & \okmark（需审核） & \okmark（需审核） & \okmark（需审核） \\
+  \textbf{互相拉黑 / 违规举报} & \nomark & \okmark & \okmark & \okmark & \okmark \\
+  \textbf{自主隐身（暂停展示）} & \nomark & \okmark & \okmark & \okmark & \okmark \\
+  \textbf{VIP 专属金标展示} & \nomark & \nomark & \goldpill{VIP 金标} & \goldpill{VIP 金标} & \goldpill{尊享金标} \\
+\end{longtable}
+
+\subsection{C 端特色体验亮点说明}
+\begin{itemize}
+  \item \textbf{广场清晰展示择偶标准}：广场列表与卡片统一高亮展示嘉宾的「择偶标准」，而个性化简介/个性签名仅在详情页与灵魂档案中展示，信息密度克制高效。
+  \item \textbf{6 题婚恋三观核心问答}：覆盖「婚后居住倾向、家庭消费与理财观、生育计划态度、产生分歧的处理方式、理想周末相处节奏、理想步入婚姻周期」6 道直击婚姻核心的单选题，双方作答后在详情页自动呈现「X 题中 Y 题同频」默契对碰卡。
+  \item \textbf{匿名喊话密信闭环}：在留言墙「匿名喊话」中填写心仪嘉宾编号（\texttt{FC-XXXXXX}）后，被喊话嘉宾在广场顶部与个人中心会收到醒目的「心动密信」未读提示；点击「私密牵线」后，双方在红娘确认解锁前均仅保留原匿名化名，彻底保护社恐嘉宾隐私。
+  \item \textbf{纯净个人中心与独立设置抽屉}：个人中心采用精简快捷宫格，密码修改、拉黑名单、暂停展示与退出登录统一收纳于右上角齿轮设置抽屉中。
+\end{itemize}
+
+\needspace{14\baselineskip}
+% ============================================================================
+\section{核心隐私合规、安全风控与自动化运维体系}
+% ============================================================================
+
+\begin{calloutwarn}[零妥协安全与合规底线]
+  \begin{enumerate}
+    \item \textbf{敏感信息国标级加密}：所有客户手机号与 18 位身份证号在数据库均采用 \textbf{AES-256-GCM} 加密存储，防撞单匹配基于独立密钥的 \textbf{HMAC-SHA256} 指纹比对，页面与 API 默认仅返回脱敏格式（如 \texttt{138****5678}）。
+    \item \textbf{工信部合规 IP 属地展示}：留言墙与客户活跃状态仅展示脱敏省份/城市归属地（采用国内三源级联解析），全站所有公开接口严格禁止返回原始 IP 字段。
+    \item \textbf{防跳单内容卫士}：留言墙发帖、回复及资料简介内置手机号、微信号、QQ 号、谐音拆字及自定义敏感词实时拦截；单日高频触发拦截（2 / 5 / 10 次）自动向管理群推送高危预警。
+    \item \textbf{高意向与风控企业群播报}：覆盖 10 类核心场景（含 C 端全站 10 处触点复制红娘微信的 8 类意图追踪，10 分钟防刷），每条播报自带红娘姓名、地区与编号，且\textbf{VIP 成交捷报严禁播报具体人民币金额}。
+    \item \textbf{自动化灾备与资产一致性}：服务器每日 03:30 自动执行 SQLite WAL 在线无锁冷备并滚动留存，支持零成本一键拉回本地异地容灾或同步至阿里云 OSS；微信域名校验文件纳入架构门禁持续守护。
+  \end{enumerate}
+\end{calloutwarn}
+
+\end{document}

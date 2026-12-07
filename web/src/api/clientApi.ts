@@ -16,18 +16,41 @@ export function setClientToken(token: string): void {
 }
 
 export function getSavedRefQrCode(): string {
-  return localStorage.getItem(REF_QR_CODE_KEY) || '';
+  // Purge legacy persistent localStorage key so old matchmaker previews never hijack organic registration
+  try {
+    localStorage.removeItem(REF_QR_CODE_KEY);
+  } catch {
+    // ignore storage access errors
+  }
+  try {
+    return sessionStorage.getItem(REF_QR_CODE_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
 export function saveRefQrCode(code: string): void {
   const cleaned = (code || '').trim();
   if (cleaned) {
-    localStorage.setItem(REF_QR_CODE_KEY, cleaned);
+    try {
+      sessionStorage.setItem(REF_QR_CODE_KEY, cleaned);
+    } catch {
+      // ignore storage access errors
+    }
   }
 }
 
 export function clearSavedRefQrCode(): void {
-  localStorage.removeItem(REF_QR_CODE_KEY);
+  try {
+    localStorage.removeItem(REF_QR_CODE_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    sessionStorage.removeItem(REF_QR_CODE_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export interface ClientRequestOptions extends RequestInit {

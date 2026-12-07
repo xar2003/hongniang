@@ -16,7 +16,7 @@ import IcpFooter from '@/components/IcpFooter.vue';
 import SharePhotoGallery from '@/features/square/SharePhotoGallery.vue';
 import ShareGuestDetails from '@/features/square/ShareGuestDetails.vue';
 import type { PublicGuestShareCardResponse, PublicGuestCard } from '@/types';
-import { clientGet, saveRefQrCode } from '@/api/clientApi';
+import { clientGet } from '@/api/clientApi';
 import { ApiError } from '@/api/client';
 import { useClientAuthStore } from '@/stores/clientAuth';
 import { reportWechatCopyEvent } from '@/utils/wechatCopyTracker';
@@ -116,7 +116,7 @@ async function loadCard() {
   isNotFound.value = false;
   cardData.value = null;
 
-  if (refCode) saveRefQrCode(refCode);
+  if (refCode) clientAuth.setSavedRef(refCode);
 
   if (!guestCode) {
     isNotFound.value = true;
@@ -130,7 +130,6 @@ async function loadCard() {
       refCode ? { ref: refCode } : undefined
     );
     cardData.value = res;
-    if (res.matchmaker?.qrCode) saveRefQrCode(res.matchmaker.qrCode);
     document.title = `${res.guest.displayTitle} (${res.guest.guestCode}) - ${res.orgName || '精选嘉宾名片'}`;
   } catch (err) {
     if (err instanceof ApiError && (err.status === 404 || err.status === 400)) {
