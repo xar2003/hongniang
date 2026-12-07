@@ -5,13 +5,19 @@ import type {
   ExtraAnswerItem,
   FollowupItem,
   FollowupRow,
+  GuestDisplayMode,
   OwnershipLogItem,
+  PhotoType,
   SubmissionItem,
   SubmissionPhotoMeta,
   SubmissionRow,
   UserRole,
   UserRow,
 } from '../types.js';
+import { computeMembershipState } from '../services/membershipState.js';
+import { computeActivityState, parseVerifiedBadges } from '../utils/activityBadges.js';
+import { formatDisplayIpRegion } from '../utils/ipRegion.js';
+import { parseSoulProfile } from '../utils/soul.js';
 
 export function yuanToFen(yuan: number): number {
   return Math.round(yuan * 100);
@@ -30,6 +36,8 @@ export function mapUserRowToAuthUser(row: UserRow): AuthUser {
     role: row.role,
     displayName: String(row.display_name),
     phone: String(row.phone ?? ''),
+    region: String(row.region ?? ''),
+    note: String(row.note ?? ''),
     qrCode: String(row.qr_code),
     isActive: Number(row.is_active) === 1,
     mustChangePassword: Number(row.must_change_password) === 1,
@@ -77,8 +85,16 @@ export function mapSubmissionRow(
   const rawRate = Number(row.commission_rate ?? 0);
   const commissionRate = Number.isFinite(rawRate) ? Math.round(rawRate * 100) / 100 : 0;
 
+  const guestDisplayMode: GuestDisplayMode =
+    row.guest_display_mode === 'nickname' ? 'nickname' : 'surname';
+  const memberState = computeMembershipState(row);
+  const activity = computeActivityState(row.last_active_at);
+
   const item: SubmissionItem = {
     id: Number(row.id),
+    guestCode: String(row.guest_code ?? ''),
+    hasClientPassword: Boolean(row.client_password_hash && String(row.client_password_hash).trim().length > 0),
+    clientEmail: String(row.client_email ?? ''),
     ownerMatchmakerId: Number(row.owner_matchmaker_id),
     ownerMatchmakerName: String(row.owner_display_name ?? ''),
     sourceMatchmakerId: Number(row.source_matchmaker_id),
@@ -104,11 +120,41 @@ export function mapSubmissionRow(
     annualIncome: String(row.annual_income ?? ''),
     maritalStatus: String(row.marital_status ?? ''),
     city: String(row.city ?? ''),
+    ipRegion: formatDisplayIpRegion(row.ip_region, row.city),
+    lastActiveAt: String(row.last_active_at ?? ''),
+    activityStatus: activity.activityStatus,
+    activityLabel: activity.activityLabel,
+    verifiedBadges: parseVerifiedBadges(row.verified_badges_json),
+    boardBannedUntil: String(row.board_banned_until ?? ''),
+    boardBanReason: String(row.board_ban_reason ?? ''),
     housingStatus: String(row.housing_status ?? ''),
     carStatus: String(row.car_status ?? ''),
     guestPublicVisible: Number(row.guest_public_visible ?? 0) === 1,
+    isFeatured: Number(row.is_featured ?? 0) === 1,
+    isPaired: Number(row.is_paired ?? 0) === 1,
+    pairedAt: String(row.paired_at ?? ''),
+    pairedStoryId:
+      row.paired_story_id !== null && row.paired_story_id !== undefined
+        ? Number(row.paired_story_id)
+        : null,
+    pairedPartnerCode: String(row.paired_partner_code ?? ''),
+    pairedPartnerLabel: String(row.paired_partner_label ?? ''),
+    isSlimmed: Number(row.is_slimmed ?? 0) === 1,
+    memberTier: memberState.memberTier,
+    memberStatus: memberState.memberStatus,
+    memberStartedAt: String(row.member_started_at ?? ''),
+    memberExpiresAt: String(row.member_expires_at ?? ''),
+    memberDaysLeft: memberState.memberDaysLeft,
+    memberQuotaTotal: Number(row.member_quota_total ?? 0),
+    memberQuotaUsed: Number(row.member_quota_used ?? 0),
+    memberMeetupTotal: Number(row.member_meetup_total ?? 0),
+    memberMeetupUsed: Number(row.member_meetup_used ?? 0),
+    memberNote: String(row.member_note ?? ''),
     guestNickname: String(row.guest_nickname ?? ''),
+    guestDisplayMode,
+    guestHonorific: String(row.guest_honorific ?? ''),
     guestTags: parseGuestTags(row.guest_tags_json),
+    soulProfile: parseSoulProfile(row.soul_profile_json),
     nextFollowUpAt: String(row.next_follow_up_at ?? ''),
     dealAmount: fenToYuan(row.deal_amount_fen),
     commissionRate,
@@ -136,12 +182,20 @@ export function mapSubmissionRow(
 
 export function mapPhotoRow(row: {
   id: string;
+  photo_type?: string | null;
   size_bytes: number;
   sort_order: number;
   created_at: string;
 }): SubmissionPhotoMeta {
+  const photoType: PhotoType =
+    row.photo_type === 'showcase'
+      ? 'showcase'
+      : row.photo_type === 'pending_showcase'
+        ? 'pending_showcase'
+        : 'raw';
   return {
     id: String(row.id),
+    photoType,
     sizeBytes: Number(row.size_bytes),
     sortOrder: Number(row.sort_order),
     createdAt: String(row.created_at),

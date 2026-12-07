@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router';
 import {
   LayoutDashboard,
@@ -7,17 +7,17 @@ import {
   ClipboardList,
   HardDrive,
   Menu,
-  X,
   AlertTriangle,
   ShieldAlert,
-  KeyRound,
-  LogOut,
-  ExternalLink,
   ArrowRight,
+  HeartHandshake,
+  PartyPopper,
+  FileCheck2,
 } from 'lucide-vue-next';
 import { useAuthStore } from '@/stores/auth';
-import { formatBytes } from '@/api/client';
+import { apiGet, formatBytes } from '@/api/client';
 import ChangePasswordModal from '@/components/ChangePasswordModal.vue';
+import AdminSidebarNav, { type AdminNavItem } from './AdminSidebarNav.vue';
 
 const CRITICAL_MODAL_SESSION_KEY = 'hn_admin_storage_critical_seen';
 
@@ -43,36 +43,100 @@ const hasStorageWarning = computed(
   () => Boolean(storage.value && storage.value.level !== 'ok')
 );
 
-const navItems = [
+const hasPendingRequests = computed(() => authStore.pendingMatchRequestCount > 0);
+const pendingBadgeText = computed(() =>
+  authStore.pendingMatchRequestCount > 99 ? '99+' : String(authStore.pendingMatchRequestCount)
+);
+
+const pendingProfileRequestCount = ref(0);
+const hasPendingProfileRequests = computed(() => pendingProfileRequestCount.value > 0);
+const pendingProfileBadgeText = computed(() =>
+  pendingProfileRequestCount.value > 99 ? '99+' : String(pendingProfileRequestCount.value)
+);
+
+async function refreshPendingProfileRequests() {
+  if (!authStore.user) return;
+  try {
+    const res = await apiGet<{ pendingCount?: number; items?: unknown[] }>(
+      '/api/admin/profile-requests',
+      { status: 'pending' }
+    );
+    pendingProfileRequestCount.value = Number(
+      res?.pendingCount ?? (Array.isArray(res?.items) ? res.items.length : 0)
+    );
+  } catch {
+    // non-fatal
+  }
+}
+
+function handleProfileRequestsUpdated() {
+  void refreshPendingProfileRequests();
+}
+
+const navItems: AdminNavItem[] = [
   {
     to: '/admin/dashboard',
     label: '总览与业绩',
     icon: LayoutDashboard,
     isStorage: false,
+    isRequests: false,
+    isProfileRequests: false,
   },
   {
     to: '/admin/matchmakers',
     label: '红娘团队管理',
     icon: Users,
     isStorage: false,
+    isRequests: false,
+    isProfileRequests: false,
   },
   {
     to: '/admin/submissions',
     label: '全量客户与提成',
     icon: ClipboardList,
     isStorage: false,
+    isRequests: false,
+    isProfileRequests: false,
+  },
+  {
+    to: '/admin/requests',
+    label: '牵线意向单',
+    icon: HeartHandshake,
+    isStorage: false,
+    isRequests: true,
+    isProfileRequests: false,
+  },
+  {
+    to: '/admin/profile-requests',
+    label: '资料变更审核',
+    icon: FileCheck2,
+    isStorage: false,
+    isRequests: false,
+    isProfileRequests: true,
+  },
+  {
+    to: '/admin/celebrations',
+    label: '牵手喜报',
+    icon: PartyPopper,
+    isStorage: false,
+    isRequests: false,
+    isProfileRequests: false,
   },
   {
     to: '/admin/audit',
     label: '安全审计中心',
     icon: ShieldAlert,
     isStorage: false,
+    isRequests: false,
+    isProfileRequests: false,
   },
   {
     to: '/admin/storage',
     label: '存储清理与设置',
     icon: HardDrive,
     isStorage: true,
+    isRequests: false,
+    isProfileRequests: false,
   },
 ];
 
@@ -80,10 +144,6 @@ const currentPageTitle = computed(() => {
   const matched = navItems.find((item) => route.path.startsWith(item.to));
   return matched?.label || '管理后台';
 });
-
-function isActiveRoute(path: string): boolean {
-  return route.path === path || route.path.startsWith(`${path}/`);
-}
 
 function checkCriticalModal() {
   const level = storage.value?.level;
@@ -112,8 +172,12 @@ function handleLogout() {
 
 watch(
   () => route.fullPath,
-  () => {
+  (nextPath, prevPath) => {
     mobileMenuOpen.value = false;
+    if (nextPath !== prevPath && route.path.startsWith('/admin/')) {
+      void authStore.refreshPendingMatchRequests('admin');
+      void refreshPendingProfileRequests();
+    }
   }
 );
 
@@ -125,156 +189,37 @@ watch(
 );
 
 onMounted(async () => {
-  await authStore.refreshAdminStorage();
+  window.addEventListener('hn-profile-requests-updated', handleProfileRequestsUpdated);
+  await Promise.all([
+    authStore.refreshAdminStorage(),
+    authStore.refreshPendingMatchRequests('admin'),
+    refreshPendingProfileRequests(),
+  ]);
   checkCriticalModal();
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('hn-profile-requests-updated', handleProfileRequestsUpdated);
 });
 </script>
 
 <template>
   <div class="min-h-screen bg-[#f6f5f4] text-slate-800 flex">
     <!-- Desktop Sidebar -->
-    <aside
-      class="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-slate-900 text-slate-200 border-r border-slate-800 z-30"
-    >
-      <!-- Brand Header -->
-      <div class="h-16 px-5 flex items-center gap-3 border-b border-slate-800/80">
-        <img
-          src="/logo.png"
-          :alt="authStore.orgName"
-          class="w-9 h-9 rounded-xl object-cover ring-1 ring-white/15 shrink-0"
-        />
-        <div class="min-w-0">
-          <div class="text-sm font-semibold text-white truncate">
-            {{ authStore.orgName || '非诚勿扰婚恋' }}
-          </div>
-          <div class="text-[11px] text-slate-400 tracking-wide">总管理员控制台</div>
-        </div>
-      </div>
-
-      <!-- Navigation -->
-      <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        <RouterLink
-          v-for="item in navItems"
-          :key="item.to"
-          :to="item.to"
-          class="group flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors"
-          :class="
-            isActiveRoute(item.to)
-              ? 'bg-rose-600 text-white shadow-sm shadow-rose-950/30'
-              : 'text-slate-300 hover:bg-slate-800/90 hover:text-white'
-          "
-        >
-          <span class="flex items-center gap-3 min-w-0">
-            <component
-              :is="item.icon"
-              class="w-4 h-4 shrink-0"
-              :class="isActiveRoute(item.to) ? 'text-white' : 'text-slate-400 group-hover:text-slate-200'"
-            />
-            <span class="truncate">{{ item.label }}</span>
-          </span>
-
-          <span
-            v-if="item.isStorage && hasStorageWarning && storage"
-            class="inline-flex items-center gap-1.5 shrink-0"
-          >
-            <span
-              class="px-1.5 py-0.5 rounded-md text-[10px] font-semibold leading-none"
-              :class="
-                storage.level === 'warn'
-                  ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/30'
-                  : 'bg-red-500/25 text-red-200 ring-1 ring-red-400/40'
-              "
-            >
-              {{ usagePercentDisplay }}%
-            </span>
-            <span
-              class="w-2 h-2 rounded-full animate-pulse"
-              :class="storage.level === 'warn' ? 'bg-amber-400' : 'bg-red-500'"
-            />
-          </span>
-        </RouterLink>
-
-        <div class="pt-4 mt-4 border-t border-slate-800/80">
-          <RouterLink
-            to="/m/dashboard"
-            class="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-medium text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 transition-colors"
-          >
-            <span class="flex items-center gap-2.5">
-              <ExternalLink class="w-3.5 h-3.5" />
-              预览我的红娘工作台
-            </span>
-          </RouterLink>
-        </div>
-      </nav>
-
-      <!-- Mini Disk Indicator -->
-      <div v-if="storage" class="mx-3 mb-3 p-3 rounded-xl bg-slate-800/70 border border-slate-700/60">
-        <div class="flex items-center justify-between text-xs mb-1.5">
-          <span class="text-slate-400">磁盘空间</span>
-          <span
-            class="font-semibold tabular-nums"
-            :class="{
-              'text-emerald-400': storage.level === 'ok',
-              'text-amber-400': storage.level === 'warn',
-              'text-red-400': storage.level === 'critical' || storage.level === 'blocked',
-            }"
-          >
-            {{ usagePercentDisplay }}%
-          </span>
-        </div>
-        <div class="w-full h-1.5 bg-slate-700 rounded-full overflow-hidden">
-          <div
-            class="h-full rounded-full transition-all duration-500"
-            :class="{
-              'bg-emerald-500': storage.level === 'ok',
-              'bg-amber-400': storage.level === 'warn',
-              'bg-red-500': storage.level === 'critical',
-              'bg-rose-600': storage.level === 'blocked',
-            }"
-            :style="{ width: `${Math.min(100, Math.max(2, storage.usagePercent))}%` }"
-          />
-        </div>
-        <div class="mt-1.5 text-[11px] text-slate-400 flex justify-between tabular-nums">
-          <span>已用 {{ formatBytes(storage.usedBytes) }}</span>
-          <span>共 {{ formatBytes(storage.quotaBytes) }}</span>
-        </div>
-      </div>
-
-      <!-- User Footer -->
-      <div class="p-3 border-t border-slate-800/80 space-y-2">
-        <div class="flex items-center gap-2.5 px-2 py-1">
-          <div
-            class="w-8 h-8 rounded-full bg-rose-600/20 text-rose-300 ring-1 ring-rose-500/30 flex items-center justify-center text-xs font-semibold shrink-0"
-          >
-            {{ (authStore.user?.displayName || '管').slice(0, 1) }}
-          </div>
-          <div class="min-w-0 flex-1">
-            <div class="text-sm font-medium text-white truncate">
-              {{ authStore.user?.displayName || '总管理员' }}
-            </div>
-            <div class="text-[11px] text-slate-400 truncate">@{{ authStore.user?.username }}</div>
-          </div>
-        </div>
-        <div class="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            class="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-800 transition"
-            @click="changePwdOpen = true"
-          >
-            <KeyRound class="w-3.5 h-3.5" />
-            修改密码
-          </button>
-          <button
-            type="button"
-            class="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-300 hover:text-rose-200 bg-slate-800/80 hover:bg-rose-950/60 transition"
-            @click="handleLogout"
-          >
-            <LogOut class="w-3.5 h-3.5" />
-            退出登录
-          </button>
-        </div>
-      </div>
-    </aside>
+    <AdminSidebarNav
+      :nav-items="navItems"
+      :org-name="authStore.orgName"
+      :user="authStore.user"
+      :storage="storage"
+      :usage-percent-display="usagePercentDisplay"
+      :has-storage-warning="hasStorageWarning"
+      :has-pending-requests="hasPendingRequests"
+      :pending-badge-text="pendingBadgeText"
+      :has-pending-profile-requests="hasPendingProfileRequests"
+      :pending-profile-badge-text="pendingProfileBadgeText"
+      @open-change-password="changePwdOpen = true"
+      @logout="handleLogout"
+    />
 
     <!-- Mobile Drawer Overlay -->
     <Teleport to="body">
@@ -283,108 +228,26 @@ onMounted(async () => {
         class="fixed inset-0 z-50 lg:hidden flex"
         @click.self="mobileMenuOpen = false"
       >
-        <div class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs" @click="mobileMenuOpen = false" />
-        <aside
-          class="relative w-72 max-w-[82vw] bg-slate-900 text-slate-200 flex flex-col h-full shadow-2xl z-10"
-        >
-          <div class="h-16 px-4 flex items-center justify-between border-b border-slate-800">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <img
-                src="/logo.png"
-                :alt="authStore.orgName"
-                class="w-9 h-9 rounded-xl object-cover ring-1 ring-white/15 shrink-0"
-              />
-              <div class="min-w-0">
-                <div class="text-sm font-semibold text-white truncate">
-                  {{ authStore.orgName || '非诚勿扰婚恋' }}
-                </div>
-                <div class="text-[11px] text-slate-400">总管理员控制台</div>
-              </div>
-            </div>
-            <button
-              type="button"
-              class="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
-              @click="mobileMenuOpen = false"
-            >
-              <X class="w-5 h-5" />
-            </button>
-          </div>
-
-          <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-            <RouterLink
-              v-for="item in navItems"
-              :key="item.to"
-              :to="item.to"
-              class="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors"
-              :class="
-                isActiveRoute(item.to)
-                  ? 'bg-rose-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              "
-            >
-              <span class="flex items-center gap-3">
-                <component :is="item.icon" class="w-4 h-4" />
-                {{ item.label }}
-              </span>
-              <span
-                v-if="item.isStorage && hasStorageWarning && storage"
-                class="inline-flex items-center gap-1"
-              >
-                <span
-                  class="px-1.5 py-0.5 rounded text-[10px] font-semibold"
-                  :class="
-                    storage.level === 'warn'
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : 'bg-red-500/25 text-red-200'
-                  "
-                >
-                  {{ usagePercentDisplay }}%
-                </span>
-                <span
-                  class="w-2 h-2 rounded-full animate-pulse"
-                  :class="storage.level === 'warn' ? 'bg-amber-400' : 'bg-red-500'"
-                />
-              </span>
-            </RouterLink>
-
-            <div class="pt-4 mt-4 border-t border-slate-800">
-              <RouterLink
-                to="/m/dashboard"
-                class="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800"
-              >
-                <ExternalLink class="w-3.5 h-3.5" />
-                预览我的红娘工作台
-              </RouterLink>
-            </div>
-          </nav>
-
-          <div class="p-3 border-t border-slate-800 space-y-2 safe-bottom">
-            <div class="px-2 py-1 text-xs text-slate-400">
-              当前登录：<span class="text-white font-medium">{{ authStore.user?.displayName }}</span>
-            </div>
-            <div class="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                class="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-200 bg-slate-800"
-                @click="
-                  mobileMenuOpen = false;
-                  changePwdOpen = true;
-                "
-              >
-                <KeyRound class="w-3.5 h-3.5" />
-                修改密码
-              </button>
-              <button
-                type="button"
-                class="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium text-rose-200 bg-rose-950/60"
-                @click="handleLogout"
-              >
-                <LogOut class="w-3.5 h-3.5" />
-                退出登录
-              </button>
-            </div>
-          </div>
-        </aside>
+        <div
+          class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+          @click="mobileMenuOpen = false"
+        />
+        <AdminSidebarNav
+          mobile
+          :nav-items="navItems"
+          :org-name="authStore.orgName"
+          :user="authStore.user"
+          :storage="storage"
+          :usage-percent-display="usagePercentDisplay"
+          :has-storage-warning="hasStorageWarning"
+          :has-pending-requests="hasPendingRequests"
+          :pending-badge-text="pendingBadgeText"
+          :has-pending-profile-requests="hasPendingProfileRequests"
+          :pending-profile-badge-text="pendingProfileBadgeText"
+          @close="mobileMenuOpen = false"
+          @open-change-password="changePwdOpen = true"
+          @logout="handleLogout"
+        />
       </div>
     </Teleport>
 
@@ -397,11 +260,15 @@ onMounted(async () => {
         <div class="flex items-center gap-3 min-w-0">
           <button
             type="button"
-            class="p-2 -ml-2 rounded-xl text-slate-600 hover:bg-slate-100"
+            class="relative p-2 -ml-2 rounded-xl text-slate-600 hover:bg-slate-100"
             aria-label="打开导航菜单"
             @click="mobileMenuOpen = true"
           >
             <Menu class="w-5 h-5" />
+            <span
+              v-if="hasPendingRequests || hasPendingProfileRequests"
+              class="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-red-600 ring-2 ring-white"
+            />
           </button>
           <img
             src="/logo.png"

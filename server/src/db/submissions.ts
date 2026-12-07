@@ -54,6 +54,13 @@ export const VALID_AUDIT_ACTIONS = new Set<AuditAction>([
   'update_commission',
   'export_data',
   'reveal_limit_hit',
+  'purge_submission',
+  'client_pause',
+  'profile_change_review',
+  'update_membership',
+  'board_ban',
+  'board_moderate',
+  'fingerprint_manage',
 ]);
 
 export function getShanghaiTodayStartIso(nowMs = Date.now()): string {
@@ -123,16 +130,59 @@ export function getTodayRevealCount(
   return Number(row?.cnt ?? 0);
 }
 
+export function countExpiringSoonSubmissions(
+  db: DatabaseSync,
+  ownerId?: number,
+  days = 7,
+  nowMs = Date.now()
+): number {
+  const safeDays = Math.min(365, Math.max(1, Math.floor(days)));
+  const nowIso = new Date(nowMs).toISOString();
+  const endIso = new Date(nowMs + safeDays * 24 * 60 * 60 * 1000).toISOString();
+
+  if (ownerId !== undefined && Number.isInteger(ownerId)) {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM submissions
+         WHERE owner_matchmaker_id = ?
+           AND status NOT IN ('deal', 'settled', 'invalid')
+           AND is_paired = 0
+           AND locked_until != ''
+           AND locked_until >= ?
+           AND locked_until <= ?`
+      )
+      .get(ownerId, nowIso, endIso) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM submissions
+       WHERE status NOT IN ('deal', 'settled', 'invalid')
+         AND is_paired = 0
+         AND locked_until != ''
+         AND locked_until >= ?
+         AND locked_until <= ?`
+    )
+    .get(nowIso, endIso) as { cnt: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
 export interface SubmissionQueryFilters {
   page?: number;
   pageSize?: number;
   ownerId?: number;
+  publicPool?: boolean;
   status?: string;
   isCollision?: boolean;
   keyword?: string;
   dateFrom?: string;
   dateTo?: string;
   followUpDue?: boolean;
+  expiringDays?: number;
+  memberFilter?: 'active' | 'expiring' | 'expired' | 'free';
 }
 
 export function normalizeDateStart(raw: string): string {
@@ -163,7 +213,11 @@ export function querySubmissionsPaginated(
   const whereClauses: string[] = [];
   const params: SQLInputValue[] = [];
 
-  if (filters.ownerId !== undefined && Number.isInteger(filters.ownerId)) {
+  if (filters.publicPool) {
+    whereClauses.push(
+      `s.owner_matchmaker_id IN (SELECT id FROM users WHERE role = 'admin') AND s.status != 'invalid'`
+    );
+  } else if (filters.ownerId !== undefined && Number.isInteger(filters.ownerId)) {
     whereClauses.push('s.owner_matchmaker_id = ?');
     params.push(filters.ownerId);
   }
@@ -196,9 +250,46 @@ export function querySubmissionsPaginated(
     params.push(todayShanghai);
   }
 
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const hasExpiringFilter =
+    filters.expiringDays !== undefined &&
+    Number.isFinite(filters.expiringDays) &&
+    filters.expiringDays > 0;
+
+  if (hasExpiringFilter) {
+    const safeDays = Math.min(365, Math.max(1, Math.floor(filters.expiringDays!)));
+    const endIso = new Date(nowMs + safeDays * 24 * 60 * 60 * 1000).toISOString();
+    whereClauses.push(
+      `s.status NOT IN ('deal', 'settled', 'invalid') AND s.is_paired = 0 AND s.locked_until != '' AND s.locked_until >= ? AND s.locked_until <= ?`
+    );
+    params.push(nowIso, endIso);
+  }
+
+  if (filters.memberFilter === 'active') {
+    whereClauses.push(
+      `s.member_tier != 'free' AND (s.member_expires_at = '' OR s.member_expires_at >= ?) AND s.is_paired = 0 AND s.status != 'invalid'`
+    );
+    params.push(nowIso);
+  } else if (filters.memberFilter === 'expiring') {
+    const plus7Iso = new Date(nowMs + 7 * 24 * 60 * 60 * 1000).toISOString();
+    whereClauses.push(
+      `s.member_tier != 'free' AND s.member_expires_at != '' AND s.member_expires_at >= ? AND s.member_expires_at <= ? AND s.is_paired = 0 AND s.status != 'invalid'`
+    );
+    params.push(nowIso, plus7Iso);
+  } else if (filters.memberFilter === 'expired') {
+    whereClauses.push(
+      `s.member_tier != 'free' AND s.member_expires_at != '' AND s.member_expires_at < ? AND s.status != 'invalid'`
+    );
+    params.push(nowIso);
+  } else if (filters.memberFilter === 'free') {
+    whereClauses.push(`s.member_tier = 'free' AND s.status != 'invalid'`);
+  }
+
   if (filters.keyword && filters.keyword.trim()) {
     const kw = filters.keyword.trim();
     const like = `%${kw}%`;
+    const upperLike = `%${kw.toUpperCase()}%`;
     const kwOr: string[] = [
       's.full_name LIKE ?',
       's.city LIKE ?',
@@ -206,8 +297,9 @@ export function querySubmissionsPaginated(
       's.phone_masked LIKE ?',
       's.id_card_masked LIKE ?',
       's.guest_nickname LIKE ?',
+      'UPPER(s.guest_code) LIKE ?',
     ];
-    params.push(like, like, like, like, like, like);
+    params.push(like, like, like, like, like, like, upperLike);
 
     const digits = kw.replace(/\D/g, '');
     if (digits.length === 11) {
@@ -223,9 +315,29 @@ export function querySubmissionsPaginated(
   }
 
   const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
-  const orderBySql = filters.followUpDue
-    ? 'ORDER BY s.next_follow_up_at ASC, s.created_at DESC, s.id DESC'
-    : 'ORDER BY s.created_at DESC, s.id DESC';
+  const orderParams: SQLInputValue[] = [];
+  let orderBySql: string;
+  if (filters.followUpDue) {
+    orderBySql = 'ORDER BY s.next_follow_up_at ASC, s.created_at DESC, s.id DESC';
+  } else if (hasExpiringFilter) {
+    orderBySql = 'ORDER BY s.locked_until ASC, s.created_at DESC, s.id DESC';
+  } else {
+    orderBySql = `ORDER BY
+      CASE
+        WHEN s.status = 'invalid' THEN 4
+        WHEN s.is_paired = 1 THEN 3
+        WHEN s.member_tier != 'free' AND s.member_expires_at != '' AND s.member_expires_at < ? THEN 2
+        WHEN s.locked_until != '' AND s.locked_until < ? THEN 1
+        ELSE 0
+      END ASC,
+      CASE
+        WHEN s.member_tier != 'free' AND (s.member_expires_at = '' OR s.member_expires_at >= ?) THEN 0
+        ELSE 1
+      END ASC,
+      s.created_at DESC,
+      s.id DESC`;
+    orderParams.push(nowIso, nowIso, nowIso);
+  }
 
   const totalRow = db
     .prepare(`SELECT COUNT(*) AS cnt FROM submissions s ${whereSql}`)
@@ -238,15 +350,29 @@ export function querySubmissionsPaginated(
          s.*,
          ou.display_name AS owner_display_name,
          su.display_name AS source_display_name,
+         COALESCE(partner_sub.guest_code, '') AS paired_partner_code,
+         CASE
+           WHEN ps.id IS NULL THEN ''
+           WHEN ps.guest_a_submission_id = s.id THEN COALESCE(ps.guest_b_label, '')
+           WHEN ps.guest_b_submission_id = s.id THEN COALESCE(ps.guest_a_label, '')
+           ELSE ''
+         END AS paired_partner_label,
          (SELECT COUNT(*) FROM submission_photos p WHERE p.submission_id = s.id) AS photo_count
        FROM submissions s
        LEFT JOIN users ou ON ou.id = s.owner_matchmaker_id
        LEFT JOIN users su ON su.id = s.source_matchmaker_id
+       LEFT JOIN success_stories ps ON ps.id = s.paired_story_id
+       LEFT JOIN submissions partner_sub
+         ON partner_sub.id = CASE
+           WHEN ps.guest_a_submission_id = s.id THEN ps.guest_b_submission_id
+           WHEN ps.guest_b_submission_id = s.id THEN ps.guest_a_submission_id
+           ELSE NULL
+         END
        ${whereSql}
        ${orderBySql}
        LIMIT ? OFFSET ?`
     )
-    .all(...params, pageSize, offset) as unknown as SubmissionRow[];
+    .all(...params, ...orderParams, pageSize, offset) as unknown as SubmissionRow[];
 
   return {
     items: rows.map((r) => mapSubmissionRow(r)),
@@ -256,16 +382,29 @@ export function querySubmissionsPaginated(
   };
 }
 
+export function countAdminPublicPoolSubmissions(db: DatabaseSync): number {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM submissions s
+       INNER JOIN users u ON u.id = s.owner_matchmaker_id
+       WHERE u.role = 'admin' AND s.status != 'invalid'`
+    )
+    .get() as { cnt: number } | undefined;
+  return Number(row?.cnt ?? 0);
+}
+
 export function getSubmissionPhotos(db: DatabaseSync, submissionId: number): SubmissionPhotoMeta[] {
   const rows = db
     .prepare(
-      `SELECT id, size_bytes, sort_order, created_at
+      `SELECT id, photo_type, size_bytes, sort_order, created_at
        FROM submission_photos
        WHERE submission_id = ?
-       ORDER BY sort_order ASC, created_at ASC`
+       ORDER BY photo_type ASC, sort_order ASC, created_at ASC`
     )
     .all(submissionId) as Array<{
     id: string;
+    photo_type: string;
     size_bytes: number;
     sort_order: number;
     created_at: string;
@@ -317,10 +456,24 @@ export function getSubmissionDetailById(
       `SELECT
          s.*,
          ou.display_name AS owner_display_name,
-         su.display_name AS source_display_name
+         su.display_name AS source_display_name,
+         COALESCE(partner_sub.guest_code, '') AS paired_partner_code,
+         CASE
+           WHEN ps.id IS NULL THEN ''
+           WHEN ps.guest_a_submission_id = s.id THEN COALESCE(ps.guest_b_label, '')
+           WHEN ps.guest_b_submission_id = s.id THEN COALESCE(ps.guest_a_label, '')
+           ELSE ''
+         END AS paired_partner_label
        FROM submissions s
        LEFT JOIN users ou ON ou.id = s.owner_matchmaker_id
        LEFT JOIN users su ON su.id = s.source_matchmaker_id
+       LEFT JOIN success_stories ps ON ps.id = s.paired_story_id
+       LEFT JOIN submissions partner_sub
+         ON partner_sub.id = CASE
+           WHEN ps.guest_a_submission_id = s.id THEN ps.guest_b_submission_id
+           WHEN ps.guest_b_submission_id = s.id THEN ps.guest_a_submission_id
+           ELSE NULL
+         END
        WHERE s.id = ?`
     )
     .get(submissionId) as unknown as SubmissionRow | undefined;

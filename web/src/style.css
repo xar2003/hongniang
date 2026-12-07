@@ -1,17 +1,199 @@
 @import "tailwindcss";
 
+@theme {
+  --color-brand-50: #fef2f2;
+  --color-brand-100: #fee2e2;
+  --color-brand-200: #fecaca;
+  --color-brand-500: #dc2626;
+  --color-brand-600: #c41010;
+  --color-brand-700: #9f0d0d;
+  --color-brand-800: #7f1010;
+  --color-gold-50: #fdf8ee;
+  --color-gold-100: #f9edd4;
+  --color-gold-200: #f0d7a3;
+  --color-gold-500: #c8923b;
+  --color-gold-600: #a87526;
+  --color-porcelain: #fbf8f5;
+}
+
 @layer base {
+  html,
   body {
+    overflow-x: clip;
+  }
+
+  body {
+    background-color: #fbf8f5;
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
       "Microsoft YaHei", "Helvetica Neue", Arial, sans-serif;
     -webkit-tap-highlight-color: transparent;
   }
 
   button, a, select, input, textarea {
-    outline-color: #e11d48;
+    outline-color: #c41010;
+  }
+
+  /* Prevent iOS Safari / WeChat WebView auto-zoom on narrow screens */
+  @media (max-width: 639px) {
+    input:not([type="checkbox"]):not([type="radio"]),
+    select,
+    textarea {
+      font-size: 16px;
+    }
   }
 }
 
-.safe-bottom {
+.safe-bottom,
+.pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes heartPop {
+  0% { transform: scale(0.75); opacity: 0.6; }
+  50% { transform: scale(1.22); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.animate-heart-pop {
+  animation: heartPop 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ===== V5.2 Restrained Motion System (inspired by web-motion-showcase) ===== */
+:root {
+  --motion-fast: 150ms cubic-bezier(0.4, 0, 0.2, 1);
+  --motion-normal: 250ms cubic-bezier(0.4, 0, 0.2, 1);
+  --motion-spring: 380ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hover-lift {
+  transition:
+    transform var(--motion-normal),
+    box-shadow var(--motion-normal),
+    border-color var(--motion-fast);
+}
+
+.hover-lift:hover {
+  transform: translateY(-2px);
+}
+
+@keyframes ambientDrift {
+  0% { transform: translate3d(0, 0, 0); }
+  100% { transform: translate3d(-50%, 0, 0); }
+}
+
+.ambient-marquee-track {
+  display: inline-flex;
+  width: max-content;
+  will-change: transform;
+  animation: ambientDrift var(--ambient-duration, 48s) linear infinite;
+}
+
+.ambient-marquee-track-reverse {
+  animation-direction: reverse;
+}
+
+.ambient-marquee-lane:hover .ambient-marquee-track,
+.ambient-marquee-track:hover {
+  animation-play-state: paused;
+}
+
+@keyframes ambientPillGlide {
+  0% { transform: translate3d(102vw, 0, 0) scale(var(--pill-scale, 1)); }
+  100% { transform: translate3d(-115%, 0, 0) scale(var(--pill-scale, 1)); }
+}
+
+.ambient-pill-glide {
+  will-change: transform, opacity;
+  animation-name: ambientPillGlide;
+  animation-timing-function: linear;
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+
+.ambient-pill-glide:hover {
+  animation-play-state: paused;
+  opacity: 1 !important;
+  z-index: 5;
+}
+
+.ambient-mask-fade {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    black 7%,
+    black 93%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    black 7%,
+    black 93%,
+    transparent 100%
+  );
+}
+
+/* Spring Drawer & Sheet transitions */
+.spring-drawer-enter-active,
+.spring-drawer-leave-active {
+  transition: opacity var(--motion-normal);
+}
+.spring-drawer-enter-active .spring-drawer-panel,
+.spring-drawer-leave-active .spring-drawer-panel {
+  transition: transform var(--motion-spring);
+}
+.spring-drawer-enter-from,
+.spring-drawer-leave-to {
+  opacity: 0;
+}
+.spring-drawer-enter-from .spring-drawer-panel,
+.spring-drawer-leave-to .spring-drawer-panel {
+  transform: translateX(100%);
+}
+
+.spring-sheet-enter-active,
+.spring-sheet-leave-active {
+  transition: opacity var(--motion-normal);
+}
+.spring-sheet-enter-active .spring-sheet-panel,
+.spring-sheet-leave-active .spring-sheet-panel {
+  transition: transform var(--motion-spring), opacity var(--motion-normal);
+}
+.spring-sheet-enter-from,
+.spring-sheet-leave-to {
+  opacity: 0;
+}
+.spring-sheet-enter-from .spring-sheet-panel,
+.spring-sheet-leave-to .spring-sheet-panel {
+  transform: translateY(20px) scale(0.98);
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ambient-marquee-track,
+  .ambient-pill-glide {
+    animation: none !important;
+  }
+  .hover-lift:hover {
+    transform: none !important;
+  }
+  .spring-drawer-enter-active,
+  .spring-drawer-leave-active,
+  .spring-drawer-enter-active .spring-drawer-panel,
+  .spring-drawer-leave-active .spring-drawer-panel,
+  .spring-sheet-enter-active,
+  .spring-sheet-leave-active,
+  .spring-sheet-enter-active .spring-sheet-panel,
+  .spring-sheet-leave-active .spring-sheet-panel {
+    transition-duration: 0.01ms !important;
+  }
 }

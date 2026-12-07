@@ -14,14 +14,16 @@ web/dist/
 .env.production
 server/.env
 
-# Runtime data & uploads (NEVER commit customer PII or SQLite DB!)
+# Runtime data, backups & uploads (NEVER commit customer PII or SQLite DB!)
 data/
 server/data/
+backups/
 uploads/
 server/uploads/
 *.db
 *.db-wal
 *.db-shm
+*.db.gz
 *.sqlite
 
 # Logs

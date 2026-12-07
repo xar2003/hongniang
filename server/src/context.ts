@@ -11,5 +11,8 @@ export interface AppContext {
     login: SlidingWindowRateLimiter;
     publicUpload: SlidingWindowRateLimiter;
     publicSubmit: SlidingWindowRateLimiter;
+    clientLogin: SlidingWindowRateLimiter;
+    clientMatchRequest: SlidingWindowRateLimiter;
+    clientForgotGuide: SlidingWindowRateLimiter;
   };
 }

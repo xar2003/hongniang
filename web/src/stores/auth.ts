@@ -8,6 +8,7 @@ export const useAuthStore = defineStore('auth', () => {
   const orgName = ref<string>('非诚勿扰婚恋');
   const initialized = ref(false);
   const adminStorage = ref<StorageStatus | null>(null);
+  const pendingMatchRequestCount = ref(0);
 
   const isLoggedIn = computed(() => Boolean(user.value && getStoredToken()));
   const isAdmin = computed(() => user.value?.role === 'admin');
@@ -58,7 +59,24 @@ export const useAuthStore = defineStore('auth', () => {
     setStoredToken('');
     user.value = null;
     adminStorage.value = null;
+    pendingMatchRequestCount.value = 0;
     initialized.value = true;
+  }
+
+  async function refreshPendingMatchRequests(mode?: 'admin' | 'matchmaker') {
+    if (!user.value) return 0;
+    const effectiveMode = mode ?? (user.value.role === 'admin' ? 'admin' : 'matchmaker');
+    try {
+      const endpoint =
+        effectiveMode === 'admin'
+          ? '/api/admin/match-requests'
+          : '/api/matchmaker/match-requests';
+      const data = await apiGet<{ pendingCount: number }>(endpoint, { status: 'pending' });
+      pendingMatchRequestCount.value = Number(data?.pendingCount ?? 0);
+      return pendingMatchRequestCount.value;
+    } catch {
+      return pendingMatchRequestCount.value;
+    }
   }
 
   async function refreshAdminStorage() {
@@ -77,6 +95,7 @@ export const useAuthStore = defineStore('auth', () => {
     orgName,
     initialized,
     adminStorage,
+    pendingMatchRequestCount,
     isLoggedIn,
     isAdmin,
     isMatchmaker,
@@ -84,5 +103,6 @@ export const useAuthStore = defineStore('auth', () => {
     login,
     logout,
     refreshAdminStorage,
+    refreshPendingMatchRequests,
   };
 });

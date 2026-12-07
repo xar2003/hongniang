@@ -532,3 +532,85 @@ CREATE INDEX IF NOT EXISTS idx_followups_submission ON submission_followups(subm
     ```
   - Emits: `(e: 'close'): void`
   - 严禁在海报中出现真实手机号、微信号、身份证号或完整真实姓名（仅用脱敏姓氏称呼如 `张女士`/`李先生` 或 `guestNickname`）。
+
+
+---
+
+## 8. V2.0 客户端「非诚勿扰交友圈」与业务端升级契约
+
+### 8.1 数据库增量迁移（幂等，零数据丢失）
+
+1. **`submissions` 新增列**：
+   - `guest_code TEXT NOT NULL DEFAULT ''`（唯一随机嘉宾编号，格式 `FC-` + 6 位去混淆大写字母数字，建唯一索引 `idx_submissions_guest_code`；迁移时自动为存量记录回填唯一编号）
+   - `client_password_hash TEXT NOT NULL DEFAULT ''`（`bcryptjs` 密文，客户端交友圈登录密码）
+   - `client_email TEXT NOT NULL DEFAULT ''`（选填备用邮箱）
+   - `soul_profile_json TEXT NOT NULL DEFAULT '{}'`（JSON：`{ mbti, lifestyle[], hobbies[], lovePace, bio }`）
+   - `guest_display_mode TEXT NOT NULL DEFAULT 'surname'`（`'surname' | 'nickname'`）
+   - `guest_honorific TEXT NOT NULL DEFAULT ''`（自定义称呼后缀，如 `女士/美女/小姐姐/男士/帅哥/小哥哥/先生` 或自由填写）
+
+2. **`submission_photos` 新增列**：
+   - `photo_type TEXT NOT NULL DEFAULT 'raw'`（`'raw' | 'showcase'`）
+     - `'raw'`：客户扫码上传或红娘内部存档照，**严禁被客户端接口访问**。
+     - `'showcase'`：红娘打码/精选后专门上传的**对外公开展示照**，专门用于客户端交友圈与推荐卡海报优先展示。
+
+3. **新表 `guest_likes`**（心动 & 双向奔赴）：
+   - `id INTEGER PRIMARY KEY AUTOINCREMENT`
+   - `from_submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE`
+   - `to_submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE`
+   - `created_at TEXT NOT NULL`
+   - `UNIQUE(from_submission_id, to_submission_id)`
+
+4. **新表 `match_requests`**（一键「请专属红娘牵线」意向单）：
+   - `id INTEGER PRIMARY KEY AUTOINCREMENT`
+   - `from_submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE`
+   - `to_submission_id INTEGER NOT NULL REFERENCES submissions(id) ON DELETE CASCADE`
+   - `handler_matchmaker_id INTEGER NOT NULL REFERENCES users(id)`
+   - `is_mutual INTEGER NOT NULL DEFAULT 0`
+   - `note TEXT NOT NULL DEFAULT ''`（客户给红娘的悄悄话，<= 300 字）
+   - `status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','contacted','completed','closed'))`
+   - `matchmaker_reply TEXT NOT NULL DEFAULT ''`（红娘处理记录/回复）
+   - `created_at TEXT NOT NULL`
+   - `updated_at TEXT NOT NULL`
+
+---
+
+### 8.2 安全与鉴权强隔离规范
+1. **双 Token 强隔离**：
+   - 员工 JWT 携带 `tokenType: 'staff'`（旧无 `tokenType` 的有效 token 视为 `'staff'` 保证平滑过渡），前端存 `hn_auth_token`。
+   - 客户端 JWT 携带 `tokenType: 'client'`, `submissionId`, `guestCode`，前端存 `hn_client_token`。
+   - 员工中间件 `requireAuth` 必须拒绝 `tokenType === 'client'`（返回 `401`）；客户端中间件 `requireClientAuth` 仅接受 `tokenType === 'client'`。
+2. **公开照片强隔离**：
+   - `GET /api/client/media/:photoId`（Query `type=thumb|orig`，默认 `orig`）仅当该照片 `photo_type = 'showcase'` 且对应 `submissions.guest_public_visible = 1` 且 `submissions.status != 'invalid'` 时才返回 `image/webp`，否则一律返回 `404`（绝对不泄露内部 `raw` 原图！）。
+3. **绝对脱敏**：
+   - 所有 `/api/client/square*` 返回的嘉宾公开卡片绝不包含 `fullName`、`phone`、`phoneEnc`、`phoneMasked`、`wechat`、`idCard`、`idCardMasked`！对外仅返回 `guestCode`、`displayTitle`（按 `guestDisplayMode`/`guestHonorific`/`guestNickname` 计算）、公开条件、灵魂标签、择偶期望与 `showcasePhotos`。
+
+---
+
+### 8.3 V2.0 新增与扩展 API
+
+#### A. 客户端交友圈接口 (`/api/client`)
+| 方法 | 路径 | 权限 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/client/bootstrap` | 公开 | 返回 `{ orgName, defaultQrCode, publicGuestCount, verifiedGuestCount }`（供游客“免费登记加入”跳转） |
+| `GET` | `/api/client/captcha` | 公开 | 图形验证码 `{ captchaId, svg }` |
+| `POST` | `/api/client/auth/login` | 公开(限流) | Body: `{ account, password, captchaId, captchaCode }`（`account` 支持 `guestCode` 或 11 位手机号）-> `{ token, profile: ClientSelfProfile }` |
+| `GET` | `/api/client/me` | 客户登录 | 返回 `{ profile: ClientSelfProfile, stats: { likedCount, receivedLikeCount, mutualCount, requestCount } }` |
+| `PUT` | `/api/client/me/soul-profile` | 客户登录 | 更新本人 `soulProfile`, `clientEmail`, `guestNickname`（不改动 `guestPublicVisible` 审核位）-> `{ ok: true, profile }` |
+| `POST` | `/api/client/auth/change-password` | 客户登录 | Body: `{ oldPassword, newPassword }` -> `{ ok: true }` |
+| `GET` | `/api/client/square` | 公开/可选登录 | Query: `page=1&pageSize=12&gender=&ageMin=&ageMax=&city=&education=&keyword=&verifiedOnly=`. 返回 `{ items: PublicGuestCard[], total, page, pageSize }`（若带有效客户 Token 则自动附带 `matchScore`, `matchReasons`, `likedByMe`, `likedMe`, `isMutual`；且排除本人！） |
+| `GET` | `/api/client/square/:guestCode` | 公开/可选登录 | 返回单个公开嘉宾完整脱敏详情 `PublicGuestCard`（含 `showcasePhotos` 列表、`soulProfile`、`partnerExpectation`） |
+| `POST` | `/api/client/likes/:guestCode` | 客户登录 | 切换心动（已心动则取消，未心动则添加）。若触发**双向奔赴 (`isMutual=true`)**，自动异步发一条 🔥双向奔赴提醒到 Webhook 群聊！返回 `{ ok: true, liked: boolean, isMutual: boolean }` |
+| `GET` | `/api/client/likes` | 客户登录 | 返回 `{ myLikes: PublicGuestCard[], mutualMatches: PublicGuestCard[], likedMeCount: number }`（注意：`likedMe` 仅展示已互相心动的详情或仅返回被心动数，避免泄露未公开访客隐私） |
+| `GET` | `/api/client/match-requests` | 客户登录 | 返回本人提交过的牵线意向单 `{ items: ClientMatchRequestItem[] }` |
+| `POST` | `/api/client/match-requests` | 客户登录(限流) | Body: `{ toGuestCode: string, note?: string }` -> 创建一条绑定到本人 `owner_matchmaker_id` 的牵线意向单，异步推送 Webhook 提醒！返回 `201`: `{ ok: true, request: ClientMatchRequestItem, matchmakerName, contactWechat }` |
+| `GET` | `/api/client/media/:photoId` | 公开(强校) | 仅返回 `photo_type='showcase'` 且嘉宾 `guest_public_visible=1` 且非 `invalid` 的照片流 |
+
+#### B. 扫码提交与业务端 V2.0 扩展
+1. `POST /api/public/submit/:code` 新增可选 Body 字段：`clientPassword?: string`（6~32 位）、`clientEmail?: string`、`soulProfile?: SoulProfile`。返回扩展：`{ ok: true, submissionId, guestCode, clientToken?, matchmakerName, contactWechat, message }`。
+2. `POST /api/matchmaker/submissions/:id/photos` & `POST /api/admin/submissions/:id/photos`：支持 Query `?photoType=raw|showcase`（默认 `'raw'`）；`showcase` 照片上限同样受 `maxPhotos` 保护（raw 最多 `maxPhotos` 张，showcase 最多 `maxPhotos` 张，分别独立计数）。
+3. `PUT /api/matchmaker/submissions/:id/profile` & `PUT /api/admin/submissions/:id/profile`：新增可选字段 `guestDisplayMode`, `guestHonorific`, `clientEmail`, `soulProfile`。
+4. `POST /api/matchmaker/submissions/:id/reset-client-password`（仅名下）& `POST /api/admin/submissions/:id/reset-client-password`（`admin`）：Body `{ newPassword?: string }` -> 返回 `{ ok: true, guestCode, tempPassword }`（同时记入审计日志）。
+5. 牵线意向单管理：
+   - `GET /api/matchmaker/match-requests`（仅 `handler_matchmaker_id = currentUser.id`）& `GET /api/admin/match-requests`（全公司，可按 `status` / `handlerId` 筛选）-> `{ items: StaffMatchRequestItem[], total, pendingCount }`
+   - `PATCH /api/matchmaker/match-requests/:id` & `PATCH /api/admin/match-requests/:id` -> Body `{ status?, matchmakerReply? }` -> `{ ok: true, item }`
+6. `GET /api/matchmaker/submissions` & `GET /api/admin/submissions` 的 `keyword` 搜索支持按 `guest_code` 精确/模糊搜索（不区分大小写）！

@@ -2,37 +2,37 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AppConfig } from '../config.js';
 import { fenToYuan } from '../db/mappers.js';
 import { getSystemSettings } from '../db/settings.js';
-import { countDueFollowUps } from '../db/submissions.js';
+import { countDueFollowUps, countExpiringSoonSubmissions } from '../db/submissions.js';
+import { countMembershipMetrics } from '../services/membership.js';
 import type {
   DailyDigestSummary,
-  StorageAlertLevel,
   SystemSettings,
   WebhookType,
 } from '../types.js';
 import { AppError } from './errors.js';
 import { getStorageStatus } from './storage.js';
+import {
+  SHANGHAI_OFFSET_MS,
+  buildDailyDigestWebhookBody,
+  buildMatchEventWebhookBody,
+  buildSubmissionWebhookBody,
+  type DailyDigestSnapshot,
+  type DueMatchmakerCount,
+  type MatchEventWebhookPayload,
+  type SubmissionWebhookPayload,
+} from './webhookFormatters.js';
 
-export const VALID_WEBHOOK_TYPES = new Set<WebhookType>([
-  'wecom',
-  'dingtalk',
-  'feishu',
-  'custom',
-]);
-
-export interface SubmissionWebhookPayload {
-  orgName: string;
-  submissionId: number;
-  fullName: string;
-  gender: 'male' | 'female';
-  age: number | null;
-  city: string;
-  phoneMasked: string;
-  ownerMatchmakerName: string;
-  isCollision: boolean;
-  collisionNote: string;
-  createdAt: string;
-  adminUrl: string;
-}
+export {
+  VALID_WEBHOOK_TYPES,
+  buildDailyDigestWebhookBody,
+  buildMatchEventWebhookBody,
+  buildSubmissionWebhookBody,
+  buildTestWebhookBody,
+  type DailyDigestSnapshot,
+  type DueMatchmakerCount,
+  type MatchEventWebhookPayload,
+  type SubmissionWebhookPayload,
+} from './webhookFormatters.js';
 
 function isBlockedIpv4(host: string, allowTestLoopback: boolean): boolean {
   const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
@@ -153,166 +153,6 @@ export function validateWebhookUrl(rawUrl: string, allowTestLoopback = false): U
   return parsed;
 }
 
-function formatShanghaiTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const sh = new Date(d.getTime() + 8 * 60 * 60 * 1000);
-  const y = sh.getUTCFullYear();
-  const mo = String(sh.getUTCMonth() + 1).padStart(2, '0');
-  const day = String(sh.getUTCDate()).padStart(2, '0');
-  const h = String(sh.getUTCHours()).padStart(2, '0');
-  const mi = String(sh.getUTCMinutes()).padStart(2, '0');
-  const s = String(sh.getUTCSeconds()).padStart(2, '0');
-  return `${y}-${mo}-${day} ${h}:${mi}:${s}`;
-}
-
-export function buildSubmissionWebhookBody(
-  webhookType: WebhookType,
-  payload: SubmissionWebhookPayload
-): Record<string, unknown> {
-  const genderLabel = payload.gender === 'male' ? '男' : '女';
-  const ageText = payload.age !== null ? `${payload.age}岁` : '未填';
-  const cityText = payload.city || '未填';
-  const timeText = formatShanghaiTime(payload.createdAt);
-  const title = payload.isCollision ? '【撞单重复提交提醒】' : '【新客户登记提醒】';
-
-  if (webhookType === 'wecom') {
-    const lines = [
-      `### ${title} ${payload.orgName}`,
-      `> 客户姓名：**${payload.fullName}**（${genderLabel} / ${ageText}）`,
-      `> 脱敏手机：\`${payload.phoneMasked}\``,
-      `> 现居城市：${cityText}`,
-      `> 提成归属红娘：**${payload.ownerMatchmakerName}**`,
-      `> 提交时间：${timeText}`,
-    ];
-    if (payload.isCollision && payload.collisionNote) {
-      lines.push(`> 撞单说明：<font color="warning">${payload.collisionNote}</font>`);
-    }
-    lines.push(`> [前往管理后台查看详情](${payload.adminUrl})`);
-    return {
-      msgtype: 'markdown',
-      markdown: {
-        content: lines.join('\n'),
-      },
-    };
-  }
-
-  if (webhookType === 'dingtalk') {
-    const lines = [
-      `### ${title} ${payload.orgName}`,
-      `- 客户姓名：**${payload.fullName}**（${genderLabel} / ${ageText}）`,
-      `- 脱敏手机：${payload.phoneMasked}`,
-      `- 现居城市：${cityText}`,
-      `- 提成归属红娘：**${payload.ownerMatchmakerName}**`,
-      `- 提交时间：${timeText}`,
-    ];
-    if (payload.isCollision && payload.collisionNote) {
-      lines.push(`- 撞单说明：${payload.collisionNote}`);
-    }
-    lines.push(`- [前往管理后台查看详情](${payload.adminUrl})`);
-    return {
-      msgtype: 'markdown',
-      markdown: {
-        title: payload.isCollision ? '撞单客户登记提醒' : '新客户登记提醒',
-        text: lines.join('\n\n'),
-      },
-    };
-  }
-
-  if (webhookType === 'feishu') {
-    const lines = [
-      `${title} ${payload.orgName}`,
-      `客户：${payload.fullName}（${genderLabel} / ${ageText}）`,
-      `手机：${payload.phoneMasked}`,
-      `城市：${cityText}`,
-      `归属红娘：${payload.ownerMatchmakerName}`,
-      `时间：${timeText}`,
-    ];
-    if (payload.isCollision && payload.collisionNote) {
-      lines.push(`撞单说明：${payload.collisionNote}`);
-    }
-    lines.push(`后台链接：${payload.adminUrl}`);
-    return {
-      msgtype: 'text',
-      msg_type: 'text',
-      content: {
-        text: lines.join('\n'),
-      },
-    };
-  }
-
-  return {
-    event: 'submission.created',
-    orgName: payload.orgName,
-    submissionId: payload.submissionId,
-    fullName: payload.fullName,
-    gender: payload.gender,
-    age: payload.age,
-    city: payload.city,
-    phoneMasked: payload.phoneMasked,
-    ownerMatchmakerName: payload.ownerMatchmakerName,
-    isCollision: payload.isCollision,
-    collisionNote: payload.collisionNote,
-    createdAt: payload.createdAt,
-    adminUrl: payload.adminUrl,
-  };
-}
-
-export function buildTestWebhookBody(
-  webhookType: WebhookType,
-  orgName: string,
-  adminUrl: string
-): Record<string, unknown> {
-  const nowIso = new Date().toISOString();
-  const timeText = formatShanghaiTime(nowIso);
-
-  if (webhookType === 'wecom') {
-    return {
-      msgtype: 'markdown',
-      markdown: {
-        content: [
-          `### 【Webhook 连通性测试】${orgName}`,
-          `> 恭喜！红娘管理系统 Webhook 通知已成功连通。`,
-          `> 测试时间：${timeText}`,
-          `> [打开管理后台](${adminUrl})`,
-        ].join('\n'),
-      },
-    };
-  }
-
-  if (webhookType === 'dingtalk') {
-    return {
-      msgtype: 'markdown',
-      markdown: {
-        title: 'Webhook 连通性测试',
-        text: [
-          `### 【Webhook 连通性测试】${orgName}`,
-          `红娘管理系统 Webhook 通知已成功连通。`,
-          `测试时间：${timeText}`,
-        ].join('\n\n'),
-      },
-    };
-  }
-
-  if (webhookType === 'feishu') {
-    return {
-      msgtype: 'text',
-      msg_type: 'text',
-      content: {
-        text: `【Webhook 连通性测试】${orgName}\n红娘管理系统 Webhook 通知已成功连通。\n测试时间：${timeText}`,
-      },
-    };
-  }
-
-  return {
-    event: 'webhook.test',
-    orgName,
-    message: '红娘管理系统 Webhook 连通性测试成功',
-    createdAt: nowIso,
-    adminUrl,
-  };
-}
-
 export async function postWebhookJson(
   url: string,
   body: Record<string, unknown>,
@@ -404,28 +244,21 @@ export async function sendNewSubmissionWebhook(
   await postWebhookJson(opts.webhookUrl, body, Boolean(opts.allowTestLoopback));
 }
 
+export async function sendMatchEventWebhook(
+  opts: {
+    webhookType: WebhookType;
+    webhookUrl: string;
+    allowTestLoopback?: boolean;
+  },
+  payload: MatchEventWebhookPayload
+): Promise<void> {
+  const body = buildMatchEventWebhookBody(opts.webhookType, payload);
+  await postWebhookJson(opts.webhookUrl, body, Boolean(opts.allowTestLoopback));
+}
+
 // ============================================================================
 // V1.2 Daily Operational Digest Webhook & Scheduler
 // ============================================================================
-
-const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
-
-const STORAGE_LEVEL_LABELS: Record<StorageAlertLevel, string> = {
-  ok: '正常',
-  warn: '偏高预警',
-  critical: '严重告警',
-  blocked: '空间熔断',
-};
-
-export interface DueMatchmakerCount {
-  displayName: string;
-  count: number;
-}
-
-export interface DailyDigestSnapshot {
-  summary: DailyDigestSummary;
-  topDueMatchmakers: DueMatchmakerCount[];
-}
 
 export interface DigestLogger {
   info?: (obj: Record<string, unknown>, msg?: string) => void;
@@ -487,6 +320,8 @@ export function buildDailyDigestSnapshot(
     | undefined;
 
   const dueFollowUpCount = countDueFollowUps(db, undefined, nowMs);
+  const expiringSoonCount = countExpiringSoonSubmissions(db, undefined, 7, nowMs);
+  const memberMetrics = countMembershipMetrics(db, undefined, nowMs);
 
   const topDueRows = db
     .prepare(
@@ -527,102 +362,13 @@ export function buildDailyDigestSnapshot(
     pendingCommissionAmount: fenToYuan(pendingRow?.pending_fen),
     storageUsagePercent: storage.usagePercent,
     storageLevel: storage.level,
+    expiringSoonCount,
+    memberExpiringSoonCount: memberMetrics.memberExpiringSoonCount,
   };
 
   return {
     summary,
     topDueMatchmakers,
-  };
-}
-
-export function buildDailyDigestWebhookBody(
-  webhookType: WebhookType,
-  orgName: string,
-  adminUrl: string,
-  summary: DailyDigestSummary,
-  topDueMatchmakers: DueMatchmakerCount[]
-): Record<string, unknown> {
-  const storageLabel = STORAGE_LEVEL_LABELS[summary.storageLevel] ?? summary.storageLevel;
-  const pendingText = `¥${summary.pendingCommissionAmount.toFixed(2)}`;
-  const topDueText = topDueMatchmakers
-    .map((m) => `${m.displayName}（${m.count}人）`)
-    .join('、');
-
-  if (webhookType === 'dingtalk') {
-    const lines = [
-      `### 【每日运营早报】${orgName}（${summary.dateLabel}）`,
-      `- 昨日新增客户：**${summary.yesterdayNewCount}** 人（其中撞单 **${summary.yesterdayCollisionCount}** 人）`,
-      `- 今日/逾期需跟进：**${summary.dueFollowUpCount}** 人`,
-    ];
-    if (topDueText) {
-      lines.push(`- 重点待跟进红娘：${topDueText}`);
-    }
-    lines.push(
-      `- 待结应发提成：**${pendingText}**`,
-      `- 磁盘空间占用：**${summary.storageUsagePercent}%**（${storageLabel}）`,
-      `- [前往管理后台查看详情](${adminUrl})`
-    );
-    return {
-      msgtype: 'markdown',
-      markdown: {
-        title: `【运营早报】${orgName} ${summary.dateLabel}`,
-        text: lines.join('\n\n'),
-      },
-    };
-  }
-
-  if (webhookType === 'wecom') {
-    const lines = [
-      `### 【每日运营早报】${orgName}（${summary.dateLabel}）`,
-      `> 昨日新增客户：**${summary.yesterdayNewCount}** 人（撞单 **${summary.yesterdayCollisionCount}** 人）`,
-      `> 今日/逾期需跟进：**${summary.dueFollowUpCount}** 人`,
-    ];
-    if (topDueText) {
-      lines.push(`> 重点待跟进红娘：${topDueText}`);
-    }
-    lines.push(
-      `> 待结应发提成：**${pendingText}**`,
-      `> 磁盘空间占用：**${summary.storageUsagePercent}%**（${storageLabel}）`,
-      `> [前往管理后台查看详情](${adminUrl})`
-    );
-    return {
-      msgtype: 'markdown',
-      markdown: {
-        content: lines.join('\n'),
-      },
-    };
-  }
-
-  if (webhookType === 'feishu') {
-    const lines = [
-      `【每日运营早报】${orgName}（${summary.dateLabel}）`,
-      `昨日新增客户：${summary.yesterdayNewCount} 人（其中撞单 ${summary.yesterdayCollisionCount} 人）`,
-      `今日/逾期需跟进：${summary.dueFollowUpCount} 人`,
-    ];
-    if (topDueText) {
-      lines.push(`重点待跟进红娘：${topDueText}`);
-    }
-    lines.push(
-      `待结应发提成：${pendingText}`,
-      `磁盘空间占用：${summary.storageUsagePercent}%（${storageLabel}）`,
-      `管理后台：${adminUrl}`
-    );
-    return {
-      msgtype: 'text',
-      msg_type: 'text',
-      content: {
-        text: lines.join('\n'),
-      },
-    };
-  }
-
-  return {
-    event: 'daily.digest',
-    orgName,
-    summary,
-    topDueMatchmakers,
-    adminUrl,
-    generatedAt: new Date().toISOString(),
   };
 }
 

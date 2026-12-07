@@ -9,13 +9,16 @@ import type { AppContext } from './context.js';
 import { initDatabase } from './db/index.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerClientRoutes } from './routes/client.js';
 import { registerMatchmakerRoutes } from './routes/matchmaker.js';
+import { registerMatchmakerBoardRoutes } from './routes/matchmakerBoard.js';
 import { registerMediaRoutes } from './routes/media.js';
 import { registerPublicRoutes } from './routes/public.js';
 import { CaptchaService } from './utils/captcha.js';
 import { AppError } from './utils/errors.js';
 import { cleanupOrphanedUploads } from './utils/image.js';
 import { SlidingWindowRateLimiter } from './utils/rateLimit.js';
+import { renderShareHtmlWithMeta } from './utils/shareMetaHtml.js';
 import { maybeRunScheduledDailyDigest } from './utils/webhook.js';
 
 export interface CreatedApp {
@@ -36,6 +39,9 @@ export async function createApp(overrides: AppConfigOverrides = {}): Promise<Cre
       login: new SlidingWindowRateLimiter(15, 15 * 60 * 1000, config.disableRateLimit),
       publicUpload: new SlidingWindowRateLimiter(30, 10 * 60 * 1000, config.disableRateLimit),
       publicSubmit: new SlidingWindowRateLimiter(15, 10 * 60 * 1000, config.disableRateLimit),
+      clientLogin: new SlidingWindowRateLimiter(15, 15 * 60 * 1000, config.disableRateLimit),
+      clientMatchRequest: new SlidingWindowRateLimiter(10, 10 * 60 * 1000, config.disableRateLimit),
+      clientForgotGuide: new SlidingWindowRateLimiter(10, 15 * 60 * 1000, config.disableRateLimit),
     },
   };
 
@@ -118,13 +124,16 @@ export async function createApp(overrides: AppConfigOverrides = {}): Promise<Cre
   // API routes
   registerAuthRoutes(app, ctx);
   registerPublicRoutes(app, ctx);
+  registerClientRoutes(app, ctx);
   registerMatchmakerRoutes(app, ctx);
+  registerMatchmakerBoardRoutes(app, ctx);
   registerAdminRoutes(app, ctx);
   registerMediaRoutes(app, ctx);
 
   // Serve built frontend SPA in production if web/dist exists
   const indexHtmlPath = path.join(config.webDistDir, 'index.html');
   const hasWebDist = fs.existsSync(indexHtmlPath);
+  const baseIndexHtml = hasWebDist ? fs.readFileSync(indexHtmlPath, 'utf8') : '';
 
   if (hasWebDist) {
     await app.register(fastifyStatic, {
@@ -141,6 +150,12 @@ export async function createApp(overrides: AppConfigOverrides = {}): Promise<Cre
         error: '请求的接口不存在',
         code: 'NOT_FOUND',
       });
+    }
+    if (hasWebDist && request.method === 'GET') {
+      const shareHtml = renderShareHtmlWithMeta(db, config, urlPath, baseIndexHtml);
+      if (shareHtml !== null) {
+        return reply.code(200).type('text/html; charset=utf-8').send(shareHtml);
+      }
     }
     if (hasWebDist && (request.method === 'GET' || request.method === 'HEAD')) {
       return reply.sendFile('index.html');

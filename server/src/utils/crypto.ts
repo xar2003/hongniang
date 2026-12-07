@@ -2,11 +2,13 @@ import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 
 const QR_CHARSET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+const GUEST_CODE_CHARSET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PWD_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const PWD_LOWER = 'abcdefghijkmnopqrstuvwxyz';
 const PWD_DIGIT = '23456789';
 const PWD_SYMBOL = '@#$%&*!';
 const PWD_ALL = PWD_UPPER + PWD_LOWER + PWD_DIGIT + PWD_SYMBOL;
+const CLIENT_PWD_ALL = PWD_UPPER + PWD_LOWER + PWD_DIGIT;
 
 function deriveAesKey(rawKey: string): Buffer {
   const trimmed = rawKey.trim();
@@ -99,6 +101,33 @@ export function generateQrCode(len = 8): string {
     out += QR_CHARSET[crypto.randomInt(0, QR_CHARSET.length)];
   }
   return out;
+}
+
+export function generateGuestCode(suffixLen = 6): string {
+  let out = 'FC-';
+  for (let i = 0; i < suffixLen; i++) {
+    out += GUEST_CODE_CHARSET[crypto.randomInt(0, GUEST_CODE_CHARSET.length)];
+  }
+  return out;
+}
+
+export function generateClientTempPassword(len = 8): string {
+  const finalLen = Math.max(len, 6);
+  const chars: string[] = [
+    PWD_UPPER[crypto.randomInt(0, PWD_UPPER.length)],
+    PWD_LOWER[crypto.randomInt(0, PWD_LOWER.length)],
+    PWD_DIGIT[crypto.randomInt(0, PWD_DIGIT.length)],
+  ];
+  while (chars.length < finalLen) {
+    chars.push(CLIENT_PWD_ALL[crypto.randomInt(0, CLIENT_PWD_ALL.length)]);
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = crypto.randomInt(0, i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  return chars.join('');
 }
 
 export function generateStrongPassword(len = 10): string {

@@ -12,6 +12,7 @@ declare module 'fastify' {
 }
 
 export interface JwtPayload {
+  tokenType?: 'staff';
   sub: number;
   role: UserRole;
   username: string;
@@ -19,6 +20,7 @@ export interface JwtPayload {
 
 export function signAuthToken(user: UserRow, config: AppConfig): string {
   const payload: JwtPayload = {
+    tokenType: 'staff',
     sub: Number(user.id),
     role: user.role,
     username: String(user.username),
@@ -31,14 +33,23 @@ export function signAuthToken(user: UserRow, config: AppConfig): string {
 export function verifyAuthToken(token: string, config: AppConfig): JwtPayload {
   try {
     const decoded = jwt.verify(token, config.jwtSecret) as jwt.JwtPayload;
+    if (decoded.tokenType === 'client') {
+      throw new AppError(401, 'INVALID_TOKEN', '客户端登录令牌无法访问管理后台，请使用员工账号登录');
+    }
+    if (decoded.tokenType !== undefined && decoded.tokenType !== 'staff') {
+      throw new AppError(401, 'INVALID_TOKEN', '令牌类型无效，请重新登录');
+    }
     const sub = Number(decoded.sub);
     const role = decoded.role as UserRole;
     const username = String(decoded.username ?? '');
     if (!Number.isInteger(sub) || (role !== 'admin' && role !== 'matchmaker')) {
       throw new Error('Invalid token claims');
     }
-    return { sub, role, username };
-  } catch {
+    return { tokenType: 'staff', sub, role, username };
+  } catch (err) {
+    if (err instanceof AppError) {
+      throw err;
+    }
     throw new AppError(401, 'UNAUTHORIZED', '登录状态已失效，请重新登录');
   }
 }

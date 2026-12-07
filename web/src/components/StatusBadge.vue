@@ -5,6 +5,7 @@ import { STATUS_LABELS, type SubmissionStatus } from '@/types';
 const props = defineProps<{
   status: SubmissionStatus;
   isCollision?: boolean;
+  isPaired?: boolean;
 }>();
 
 const badgeClass = computed(() => {
@@ -34,6 +35,13 @@ const badgeClass = computed(() => {
       :class="badgeClass"
     >
       {{ STATUS_LABELS[status] || status }}
+    </span>
+    <span
+      v-if="isPaired"
+      class="inline-flex items-center rounded-full bg-pink-50 px-2 py-0.5 text-xs font-semibold text-pink-700 ring-1 ring-inset ring-pink-500/30"
+      title="已脱单，档案已自动撤出交友圈大厅"
+    >
+      💕 已脱单
     </span>
     <span
       v-if="isCollision"
